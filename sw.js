@@ -4,7 +4,7 @@
 // 裏では何もしない。
 // FILES や中身を変えたら VERSION を上げる（core.js の APP_VERSION も同じ文字に）。
 "use strict";
-const VERSION = "crypto_lab_gohan-v3";  // core.js の APP_VERSION と同じにする
+const VERSION = "crypto_lab_gohan-v4";  // core.js の APP_VERSION と同じにする
 const FILES = ["./", "index.html", "core.js", "app.js", "style.css", "manifest.webmanifest", "icon.svg", "icon-maskable.svg"];
 
 self.addEventListener("install", (e) => {

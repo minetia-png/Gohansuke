@@ -97,6 +97,8 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 /* レシピの画面（Issue #135）: 食材を書く欄と頼むボタンを 1 つの箱（チャットの入力の形）に。条件はたたむ */
 .chatBox { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 10px; margin: 6px 0 4px; box-shadow: var(--shadow); }
 .chatBox .wide { margin: 10px 0 0; }
+.camBtn { flex: none; justify-content: center; min-width: 48px; font-size: 22px; padding: 4px 10px; }
+.undoBtn { min-height: 40px; padding: 6px 12px; font-size: 14px; margin: 0 0 4px; }
 .opts { margin: 14px 0 0; border: 1px solid var(--line); border-radius: 12px; padding: 0 12px; background: var(--panel); }
 .opts > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--main-ink); font-size: 14px; }
 .opts[open] { padding-bottom: 10px; }

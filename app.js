@@ -77,10 +77,10 @@
   let history = [];         // 過去のレシピ（Issue #135）[{ id, at, date, model, recipe }]。新しい順
   let busy = false;         // AI に送っている間
   const today = () => C.localDate(Date.now());
-  // picked: 先に使いたい食材の id。pending: 写真から読んだ、確かめ待ちの食材。
+  // picked: 先に使いたい食材の id。undo: 写真で足した直後の、取り消すための前の食材 { where, after, ids, before }。
   // open: 詳しく開いているレシピ、cook: 記録の欄を開いているレシピ（どちらも鍵。レシピの一覧は "n" + 番号、過去のレシピは "h" + id）。
   // hq・hsort: 過去のレシピの探す語と並べ方
-  const ui = { tab: "recipes", picked: new Set(), pending: null, editItem: null, open: null, cook: null, editRec: null, recForm: false, q: "", hq: "", hsort: "new" };
+  const ui = { tab: "recipes", picked: new Set(), undo: null, editItem: null, open: null, cook: null, editRec: null, recForm: false, q: "", hq: "", hsort: "new" };
 
   // ---- 写真を小さくする（送る前に。EXIF の向きはブラウザが直して描き、位置などの EXIF は付かない）----
   async function loadBitmap(blob) {
@@ -202,7 +202,7 @@
     $("photoBtn").classList.toggle("off", busy);
     $("photoIn").disabled = busy;
     $("itemForm").hidden = !ui.editItem;
-    renderPending();
+    renderUndo();
   }
   async function addFromLine() {
     $("itemsErr").textContent = "";
@@ -264,52 +264,71 @@
     renderItems();
   });
 
-  // 写真から読む: 選ぶ → 確かめる → 小さくして送る → 読めた食材を確かめ待ちに出す（足すのは人が押してから）
-  function renderPending() {
-    const p = ui.pending;
-    $("pendBox").hidden = !p;
-    if (!p) return;
-    $("pendList").innerHTML = p.items.map((x, i) =>
-      '<li><label class="check"><input type="checkbox" data-pend="' + i + '" checked> <span>' + esc(C.catIcon(x.cat) + " " + x.name) +
-      (x.amount ? "（" + esc(x.amount) + "）" : "") + (x.expires ? "　期限 " + esc(x.expires) : "") + "</span></label></li>").join("");
-    $("pendNote").textContent = p.note ? "🤖 " + p.note : "";
+  // 写真から読む（🥕 食材の「📷 写真から読む」と、🍳 レシピの欄の横の 📷。Issue #135 の返事）:
+  // 選ぶ → 送ってよいか確かめる → 小さくして送る → 読めた食材を、そのまま 🥕 食材に足す（確かめ待ちは無くした）。
+  // まちがったときのために、足した直後だけ「↩️ 取り消す」を出す（足す前の食材に戻す）。
+  function renderUndo() {
+    // 取り消せるのは、写真で足したあと食材が変わっていない間だけ（items は変わるたびに新しい並びになる）
+    const u = ui.undo && ui.undo.after === items ? ui.undo : null;
+    $("itemsUndo").hidden = !(u && u.where === "items");
+    $("qUndo").hidden = !(u && u.where === "recipes");
   }
-  $("photoIn").addEventListener("change", async () => {
-    const f = $("photoIn").files && $("photoIn").files[0];
-    $("photoIn").value = "";
+  /** 食材が変わったあとに、いまのタブを描き直す。レシピでは、記録の欄に書きかけの字を消さないよう一覧は描き直さない。 */
+  function afterItems() {
+    if (ui.tab !== "recipes") { render(); return; }
+    renderRecipeHead();
+    if (!ui.cook || ui.cook[0] !== "n") renderRecipeList();
+  }
+  async function photoToItems(f, where) {
+    const msg = where === "recipes" ? $("quickMsg") : $("itemsMsg"), err = where === "recipes" ? $("recipeErr") : $("itemsErr");
     if (!f || busy) return;
-    $("itemsErr").textContent = "";
-    if (!settings.apiKey) { $("itemsErr").textContent = "🔑 先に ⚙️ 設定で API キーを入れてください（キーが無くても、上の欄に書いて足せます）"; return; }
-    if (f.size > C.IMAGE_MAX) { $("itemsErr").textContent = "写真が大きすぎます（20 MB まで）"; return; }
-    if (!confirm("この写真を小さくして Anthropic の API へ送り、写っている食材を読み取ります（費用がかかります）。よいですか？")) return;
+    err.textContent = "";
+    if (!settings.apiKey) { err.textContent = "🔑 先に ⚙️ 設定で API キーを入れてください（キーが無くても、欄に書いて足せます）"; return; }
+    if (f.size > C.IMAGE_MAX) { err.textContent = "写真が大きすぎます（20 MB まで）"; return; }
+    if (!confirm("この写真を小さくして Anthropic の API へ送り、写っている食材を読み取って 🥕 食材に足します（費用がかかります）。よいですか？")) return;
     busy = true;
-    renderItems();
-    const stop = waiting($("itemsMsg"), "📷 写真を読んでいます…");
+    afterItems();
+    const stop = waiting(msg, "📷 写真を読んでいます…");
     try {
       const b64 = await blobToBase64(await resize(f, C.IMAGE_SIDE, 0.85));
       const text = await callAi({ system: C.ITEMS_SYSTEM, maxTokens: C.MAX_TOKENS_ITEMS, messages: [{ role: "user", content: C.itemsContent(b64, today()) }] });
-      ui.pending = C.parseItems(text);
+      const got = C.parseItems(text);
+      const before = items;
+      const r = C.addItems(items, got.items, Date.now());
+      await keepItems(r);
+      const ids = r.added.concat(r.updated);
+      // レシピの画面で読んだ食材には、食材を書く欄と同じく ★（先に使いたい）を付ける
+      if (where === "recipes") for (const id of ids) ui.picked.add(id);
+      ui.undo = ids.length ? { where, after: items, ids, before: before.filter((x) => ids.includes(x.id)) } : null;
       stop();
-      $("itemsMsg").textContent = "📷 " + ui.pending.items.length + " 個 読めました。下で確かめてから足してください";
+      const names = ids.map((id) => (items.find((x) => x.id === id) || {}).name).filter(Boolean);
+      msg.textContent = "📷 写真から読んで足しました（" + addedText(r) + "）" + (names.length ? ": " + names.join("、") : "") + (got.note ? "　🤖 " + got.note : "");
     } catch (e) {
       stop();
-      $("itemsMsg").textContent = "";
-      $("itemsErr").textContent = "読み取れませんでした: " + ((e && e.message) || e);
+      msg.textContent = "";
+      err.textContent = "読み取れませんでした: " + ((e && e.message) || e);
     } finally {
       busy = false;
-      if (ui.tab === "items") { renderItems(); if (ui.pending) $("pendBox").scrollIntoView({ block: "start" }); }
+      afterItems();
     }
-  });
-  $("pendOk").addEventListener("click", async () => {
-    if (!ui.pending) return;
-    const list = [...$("pendList").querySelectorAll("[data-pend]")].filter((c) => c.checked).map((c) => ui.pending.items[+c.dataset.pend]).filter(Boolean);
-    const r = C.addItems(items, list, Date.now());
-    await keepItems(r);
-    ui.pending = null;
-    $("itemsMsg").textContent = "🥕 " + addedText(r);
-    renderItems();
-  });
-  $("pendNo").addEventListener("click", () => { ui.pending = null; $("itemsMsg").textContent = "やめました（足していません）"; renderItems(); });
+  }
+  async function undoPhoto(where) {
+    const u = ui.undo;
+    ui.undo = null;
+    const msg = where === "recipes" ? $("quickMsg") : $("itemsMsg");
+    if (!u || u.after !== items) { msg.textContent = "食材が変わったので、取り消せませんでした"; afterItems(); return; }
+    for (const id of u.ids) {
+      const old = u.before.find((x) => x.id === id);
+      if (old) await put("items", old); else { ui.picked.delete(id); await del("items", id); }
+    }
+    items = items.filter((x) => !u.ids.includes(x.id)).concat(u.before);
+    msg.textContent = "↩️ 写真で足した食材を取り消しました";
+    afterItems();
+  }
+  $("photoIn").addEventListener("change", () => { const f = $("photoIn").files && $("photoIn").files[0]; $("photoIn").value = ""; photoToItems(f, "items"); });
+  $("qPhotoIn").addEventListener("change", () => { const f = $("qPhotoIn").files && $("qPhotoIn").files[0]; $("qPhotoIn").value = ""; photoToItems(f, "recipes"); });
+  $("itemsUndo").addEventListener("click", () => undoPhoto("items"));
+  $("qUndo").addEventListener("click", () => undoPhoto("recipes"));
 
   // ---- レシピ ----
   function listHtml(rows, mark) {
@@ -398,8 +417,11 @@
     $("recipeGo").disabled = busy || (!items.length && !$("quickIn").value.trim());
     $("pickHint").textContent = items.length
       ? "いまの食材 " + items.length + " 個から考えます。先に使いたい食材があれば、押して ★ を付けてください。"
-      : "食材がまだありません。上の欄に、いまある食材を書いてください（🥕 食材でも足せます。写真から読むのは 🥕 食材で）。";
+      : "食材がまだありません。上の欄に、いまある食材を書くか、📷 で写真から読んでください。";
+    $("qPhotoBtn").classList.toggle("off", busy);
+    $("qPhotoIn").disabled = busy;
     renderPicks();
+    renderUndo();
   }
   /** 食材を書く欄（レシピ）に書いた食材を、🥕 食材に入れる（Issue #134）。入れた食材には ★（先に使いたい）を付ける。
    *  返すのは addItems の結果。書いていない・読めないときは null。AI には送らない（この端末で読む）。 */
@@ -422,7 +444,7 @@
       if (!(await addQuick())) $("recipeErr").textContent = "食材の名前を書いてください（例: たまご 6 個、牛乳、にんじん 2 本）";
     } catch (e) { $("recipeErr").textContent = "食材を残せませんでした: " + ((e && e.message) || e); }
   }
-  $("quickAdd").addEventListener("click", quickAddClick);
+  // 「＋ 足す」のボタンは 📷 に替えた（Issue #135 の返事）。書いた食材は Enter と「🍳 レシピを考えてもらう」で入る
   $("quickIn").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); quickAddClick(); } });
   $("quickIn").addEventListener("input", () => { $("recipeGo").disabled = busy || (!items.length && !$("quickIn").value.trim()); });
   function renderRecipes() {
