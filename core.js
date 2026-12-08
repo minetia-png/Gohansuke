@@ -8,7 +8,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_gohan-v1";
+  const APP_VERSION = "crypto_lab_gohan-v3";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -336,12 +336,72 @@
     if (!recipes.length) throw new Error("AI の返事に、読めるレシピがありませんでした" + (note ? "　AI のひとこと: " + note : ""));
     return { recipes, note };
   }
-  /** 置いてあった「前に考えてもらったレシピ」{ at, model, recipes, note } を読み直す。形が違えば null。 */
+  /** 置いてあった「前に考えてもらったレシピ」{ at, model, recipes, note, date, sig } を読み直す。形が違えば null。
+   *  date は考えてもらった日、sig はそのときの食材の名前（itemsSig）。前の版で残したものには無い（""・null）。 */
   function loadLast(v) {
     v = obj(v);
     if (!Array.isArray(v.recipes)) return null;
     const recipes = arr(v.recipes, RECIPE_COUNT).map(normRecipe).filter(Boolean);
-    return recipes.length ? { at: +v.at || 0, model: str(v.model, 100), recipes, note: oneLine(v.note, 300) } : null;
+    const at = +v.at || 0;
+    return recipes.length ? { at, model: str(v.model, 100), recipes, note: oneLine(v.note, 300),
+      date: dateOf(v.date) || (at ? localDate(at) : ""), sig: typeof v.sig === "string" ? v.sig.slice(0, 20000) : null } : null;
+  }
+  /** いまの食材の名前の並び（そろえた名前を並べ替えてつなぐ）。量・期限だけを直したときは変わらない（Issue #135）。 */
+  function itemsSig(items) {
+    return [...new Set((items || []).map((x) => itemKey(x.name)).filter(Boolean))].sort().join("|");
+  }
+  /** 前に考えてもらったレシピが、もう古いか（Issue #135）。"date" = 日付が変わった、"items" = 食材が変わった、"" = そのまま出す。 */
+  function lastStale(last, items, today) {
+    if (!last) return "";
+    const d = dateOf(today);
+    if (d && last.date && last.date !== d) return "date";
+    if (typeof last.sig === "string" && last.sig !== itemsSig(items)) return "items";
+    return "";
+  }
+
+  // ---- 過去のレシピ（Issue #135）: AI が考えたレシピを全部残す { id, at, date, model, recipe }。新しい順・MAX_HISTORY 個まで ----
+  const MAX_HISTORY = 300;
+  const HIST_SORTS = [["new", "新しい順"], ["old", "古い順"], ["title", "名前の順"], ["quick", "早く作れる順"], ["cooked", "よく作った順"]];
+  /** 考えてもらったレシピを、過去のレシピの形にする。 */
+  function makeHistory(recipes, at, model) {
+    return (recipes || []).map(normRecipe).filter(Boolean).map((recipe) => ({ id: newId(), at: +at || 0, date: localDate(+at || Date.now()), model: str(model, 100), recipe }));
+  }
+  /** 1 つを読み直す（形の違うものは null）。 */
+  function loadHistoryOne(v) {
+    v = obj(v);
+    const recipe = normRecipe(v.recipe);
+    if (!recipe) return null;
+    const at = +v.at || 0;
+    return { id: str(v.id, 40) || newId(), at, date: dateOf(v.date) || (at ? localDate(at) : ""), model: str(v.model, 100), recipe };
+  }
+  /** 置いてあった並びを読み直す。 */
+  function loadHistory(v) { return trimHistory(arr(v, MAX_HISTORY * 2).map(loadHistoryOne).filter(Boolean)); }
+  /** 新しい順にして MAX_HISTORY 個まで。 */
+  function trimHistory(list) { return (list || []).slice().sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, MAX_HISTORY); }
+  /** 前に足した並びに、新しく考えてもらった物を足す。 */
+  function addHistory(hist, entries) { return trimHistory((entries || []).concat(hist || [])); }
+  /** キーワード（空白で区切ると全部を含むもの）で探す。題・ひとこと・使う食材・買い足す物・考えてもらった日を見る。 */
+  function searchHistory(list, q) {
+    const words = String(q || "").normalize("NFKC").toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return (list || []).slice();
+    return (list || []).filter((h) => {
+      const r = h.recipe || {};
+      const t = [r.title, r.summary, h.date, (r.uses || []).map((u) => u.name).join(" "), (r.extra || []).map((u) => u.name).join(" ")].join(" ").normalize("NFKC").toLowerCase();
+      return words.every((w) => t.includes(w));
+    });
+  }
+  /** 並べ方（HIST_SORTS の id）。「早く作れる順」で時間の無いものは後ろ。「よく作った順」は記録の数（同じ数なら新しい順）。 */
+  function sortHistory(list, how, records) {
+    const out = (list || []).slice();
+    const byNew = (a, b) => (b.at || 0) - (a.at || 0);
+    if (how === "old") return out.sort((a, b) => (a.at || 0) - (b.at || 0));
+    if (how === "title") return out.sort((a, b) => String(a.recipe.title).localeCompare(String(b.recipe.title), "ja") || byNew(a, b));
+    if (how === "quick") return out.sort((a, b) => (a.recipe.minutes || 1e9) - (b.recipe.minutes || 1e9) || byNew(a, b));
+    if (how === "cooked") {
+      const n = new Map(out.map((h) => [h.id, timesCooked(records, h.recipe.title)]));
+      return out.sort((a, b) => n.get(b.id) - n.get(a.id) || byNew(a, b));
+    }
+    return out.sort(byNew);
   }
   /** レシピを、貼り付けられるふつうの文にする。 */
   function recipePlain(r) {
@@ -522,7 +582,8 @@
     readReply, readJsonBlock,
     CATS, CAT_IDS, catName, catIcon, guessCat, normItem, loadItem, itemKey, parseItemLine, addItems, sortItems, nearCount, matchItem, matchUses,
     SERVINGS, DEFAULT_SERVINGS, TIMES, BUYS, BASICS, validServings, validMinutes, validBuy,
-    RECIPE_SYSTEM, itemsContext, recipeText, normRecipe, parseRecipes, loadLast, recipePlain,
+    RECIPE_SYSTEM, itemsContext, recipeText, normRecipe, parseRecipes, loadLast, recipePlain, itemsSig, lastStale,
+    MAX_HISTORY, HIST_SORTS, makeHistory, loadHistory, trimHistory, addHistory, searchHistory, sortHistory,
     ITEMS_SYSTEM, itemsContent, parseItems,
     normRecord, loadRecord, makeRecord, sortRecords, trimRecords, recentTitles, likedTitles, timesCooked, recordStats, searchRecords, stars,
     IMPORT_MAX, dataJson, parseImport, mergeById, fileName, esc,

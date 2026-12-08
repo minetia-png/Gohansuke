@@ -73,11 +73,14 @@
   let spend = { usd: 0, calls: 0 };
   let items = [];
   let records = [];
-  let last = null;          // 前に考えてもらったレシピ { at, model, recipes, note }
+  let last = null;          // 前に考えてもらったレシピ { at, model, recipes, note, date, sig }
+  let history = [];         // 過去のレシピ（Issue #135）[{ id, at, date, model, recipe }]。新しい順
   let busy = false;         // AI に送っている間
   const today = () => C.localDate(Date.now());
-  // picked: 先に使いたい食材の id。pending: 写真から読んだ、確かめ待ちの食材。cook: 記録の欄を開いているレシピの番号
-  const ui = { tab: "recipes", picked: new Set(), pending: null, editItem: null, cook: null, editRec: null, recForm: false, q: "" };
+  // picked: 先に使いたい食材の id。pending: 写真から読んだ、確かめ待ちの食材。
+  // open: 詳しく開いているレシピ、cook: 記録の欄を開いているレシピ（どちらも鍵。レシピの一覧は "n" + 番号、過去のレシピは "h" + id）。
+  // hq・hsort: 過去のレシピの探す語と並べ方
+  const ui = { tab: "recipes", picked: new Set(), pending: null, editItem: null, open: null, cook: null, editRec: null, recForm: false, q: "", hq: "", hsort: "new" };
 
   // ---- 写真を小さくする（送る前に。EXIF の向きはブラウザが直して描き、位置などの EXIF は付かない）----
   async function loadBitmap(blob) {
@@ -150,6 +153,7 @@
     for (const b of document.querySelectorAll(".tabs button")) b.classList.toggle("on", b.dataset.tab === tab);
     $("itemsView").hidden = tab !== "items";
     $("recipeView").hidden = tab !== "recipes";
+    $("historyView").hidden = tab !== "history";
     $("logView").hidden = tab !== "log";
     $("settingsView").hidden = tab !== "settings";
     render();
@@ -158,6 +162,7 @@
   function render() {
     if (ui.tab === "items") renderItems();
     if (ui.tab === "recipes") renderRecipes();
+    if (ui.tab === "history") renderHistory();
     if (ui.tab === "log") renderLog();
     if (ui.tab === "settings") renderSettings();
   }
@@ -311,10 +316,10 @@
     return '<ul class="uses">' + rows.map((u) => "<li>" + esc(u.name) + (u.amount ? ' <span class="iAmt">' + esc(u.amount) + "</span>" : "") +
       (mark && !C.matchItem(items, u.name) ? ' <span class="warn">⚠️ 食材に無い</span>' : "") + "</li>").join("") + "</ul>";
   }
-  /** レシピの中身（題の下）。mark は、いまの食材に無い物に印を付けるか。 */
-  function recipeBody(r, mark) {
+  /** レシピの中身（題の下）。mark は、いまの食材に無い物に印を付けるか。head が false なら、時間・人数・ひとことは出さない（一覧の札に出ているので）。 */
+  function recipeBody(r, mark, head) {
     const meta = [r.minutes ? "⏱ 約 " + r.minutes + " 分" : "", r.servings ? "🍽 " + r.servings + " 人分" : ""].filter(Boolean).join("　");
-    return (meta ? '<p class="meta">' + esc(meta) + "</p>" : "") + (r.summary ? '<p class="sum">' + esc(r.summary) + "</p>" : "") +
+    return (head === false ? "" : (meta ? '<p class="meta">' + esc(meta) + "</p>" : "") + (r.summary ? '<p class="sum">' + esc(r.summary) + "</p>" : "")) +
       (r.uses.length ? "<h4>使う食材</h4>" + listHtml(r.uses, mark) : "") +
       (r.extra.length ? "<h4>買い足す物・調味料</h4>" + listHtml(r.extra, false) : "") +
       '<h4>作り方</h4><ol class="steps">' + r.steps.map((s) => "<li>" + esc(s) + "</li>").join("") + "</ol>" +
@@ -323,7 +328,7 @@
   const ratingOptions = (on) => [[0, "付けない"], [5, "★★★★★ とてもよい"], [4, "★★★★☆ よい"], [3, "★★★☆☆ ふつう"], [2, "★★☆☆☆ いまひとつ"], [1, "★☆☆☆☆ もう作らない"]]
     .map(([v, t]) => '<option value="' + v + '"' + (v === on ? " selected" : "") + ">" + esc(t) + "</option>").join("");
   /** 記録の欄（レシピのカードの中）。使い切った食材にチェックを付けると、食材から消す（調味料ははじめは外しておく）。 */
-  function cookFormHtml(r, i) {
+  function cookFormHtml(r, key) {
     const used = C.matchUses(items, r);
     return '<div class="cookForm"><h4>🍽️ 作った記録</h4>' +
       '<label>作った日 <input type="date" data-f="date" value="' + esc(today()) + '" aria-label="作った日"></label>' +
@@ -333,24 +338,59 @@
         '<li><label class="check"><input type="checkbox" data-use="' + esc(x.id) + '"' + (x.cat === "season" ? "" : " checked") + "> <span>" + esc(C.catIcon(x.cat) + " " + x.name) +
         (x.amount ? "（" + esc(x.amount) + "）" : "") + "</span></label></li>").join("") + "</ul>" : "") +
       '<p class="error" data-f="err" role="alert"></p>' +
-      '<div class="row"><button type="button" class="primary" data-save="' + i + '">記録する</button><button type="button" data-cancel="' + i + '">やめる</button></div></div>';
+      '<div class="row"><button type="button" class="primary" data-save="' + esc(key) + '">記録する</button><button type="button" data-cancel="' + esc(key) + '">やめる</button></div></div>';
+  }
+  /** 鍵からレシピを探す。"n" + 番号 = レシピの一覧（前に考えてもらった物）、"h" + id = 過去のレシピ。返すのは { key, recipe, model, date } か null。 */
+  function entryOf(key) {
+    key = String(key || "");
+    if (key[0] === "n" && last) { const r = last.recipes[+key.slice(1)]; return r ? { key, recipe: r, model: last.model, date: last.date } : null; }
+    if (key[0] === "h") { const h = history.find((x) => x.id === key.slice(1)); return h ? { key, recipe: h.recipe, model: h.model, date: h.date } : null; }
+    return null;
+  }
+  /** レシピの一覧の札（Issue #135）。題・ひとこと・時間（過去のレシピは考えてもらった日も）だけを出し、押すと詳しい中身を開く。 */
+  function entryHtml(e, withDate) {
+    const r = e.recipe, open = ui.open === e.key, n = C.timesCooked(records, r.title);
+    const meta = [withDate && e.date ? "🗓️ " + C.dateLabel(e.date) : "", r.minutes ? "⏱ 約 " + r.minutes + " 分" : "", n ? "📖 " + n + " 回 作った" : ""].filter(Boolean).join("　");
+    const btns = '<div class="row cardBtns"><button type="button" class="primary" data-cook="' + esc(e.key) + '">🍽️ 作った（記録する）</button>' +
+      '<button type="button" data-copy="' + esc(e.key) + '">📋 コピー</button>' +
+      (e.key[0] === "h" ? '<button type="button" class="danger" data-hdel="' + esc(e.key) + '" aria-label="この過去のレシピを消す">🗑️</button>' : "") + "</div>";
+    return '<li class="card rCard' + (open ? " open" : "") + '"><div class="rHead" role="button" tabindex="0" data-open="' + esc(e.key) + '" aria-expanded="' + open + '">' +
+      "<h3>" + esc(r.title) + "</h3>" + (r.summary ? '<p class="sum">' + esc(r.summary) + "</p>" : "") + (meta ? '<p class="meta">' + esc(meta) + "</p>" : "") +
+      '<span class="more" aria-hidden="true">' + (open ? "▲ とじる" : "▼ 詳しく見る") + "</span></div>" +
+      (open ? '<div class="rBody">' + (r.servings ? '<p class="meta">🍽 ' + r.servings + " 人分</p>" : "") + recipeBody(r, true, false) + (ui.cook === e.key ? cookFormHtml(r, e.key) : btns) + "</div>" : "") + "</li>";
   }
   function renderPicks() {
     $("pickChips").innerHTML = C.sortItems(items).map((x) =>
       '<button type="button" class="chip' + (ui.picked.has(x.id) ? " on" : "") + '" data-pick="' + esc(x.id) + '" aria-pressed="' + ui.picked.has(x.id) + '">' +
       esc((ui.picked.has(x.id) ? "★ " : "") + x.name) + "</button>").join("");
   }
+  /** レシピの一覧（Issue #135）。前に考えてもらったレシピを、題とひとことだけで並べる。
+   *  日付が変わった・食材（の名前）が変わったら、一覧からしまう（🗂️ 過去のレシピには残る。勝手に考え直しはしない＝何も送らない）。 */
   function renderRecipeList() {
-    if (!last) { $("recipeList").innerHTML = ""; $("recipeNote").textContent = ""; return; }
-    $("recipeList").innerHTML = last.recipes.map((r, i) => {
-      const n = C.timesCooked(records, r.title);
-      return '<li class="card"><h3>' + esc(r.title) + "</h3>" + (n ? '<p class="note">📖 これまでに ' + n + " 回 作りました</p>" : "") + recipeBody(r, true) +
-        (ui.cook === i ? cookFormHtml(r, i)
-          : '<div class="row cardBtns"><button type="button" class="primary" data-cook="' + i + '">🍽️ 作った（記録する）</button><button type="button" data-copy="' + i + '">📋 コピー</button></div>') + "</li>";
-    }).join("");
+    const stale = C.lastStale(last, items, today());
+    if (!last || stale) {
+      $("recipeList").innerHTML = "";
+      $("recipeNote").textContent = !last ? "" : (stale === "date" ? "🗓️ 日付が変わったので" : "🥕 食材が変わったので") +
+        "、前に考えてもらったレシピは一覧からしまいました（🗂️ 過去のレシピ にあります）。「🍳 レシピを考えてもらう」で、いまの食材から考え直せます。";
+      return;
+    }
+    $("recipeList").innerHTML = last.recipes.map((r, i) => entryHtml({ key: "n" + i, recipe: r, model: last.model, date: last.date }, false)).join("");
     $("recipeNote").textContent = (last.note ? "🤖 " + last.note + "　" : "") + C.localTime(last.at) + " に考えてもらいました" + (last.model ? "（🤖 " + last.model + "）" : "") +
-      "。AI のレシピは、量・火加減・時間がまちがっていることがあります。肉・魚・卵は中まで火を通し、アレルギーのある物は自分で確かめてください。";
+      "。押すと作り方が出ます。AI のレシピは、量・火加減・時間がまちがっていることがあります。肉・魚・卵は中まで火を通し、アレルギーのある物は自分で確かめてください。";
   }
+  /** 過去のレシピ（Issue #135）。探す・並べ替える。 */
+  function renderHistory() {
+    $("histSort").innerHTML = C.HIST_SORTS.map((s) => '<option value="' + s[0] + '">' + esc(s[1]) + "</option>").join("");
+    $("histSort").value = ui.hsort;
+    $("histSum").textContent = history.length
+      ? "これまでに考えてもらったレシピ " + history.length + " 個（" + C.MAX_HISTORY + " 個まで。超えると古いものから落とします）。押すと作り方が出ます。"
+      : "まだありません。🍳 レシピで「🍳 レシピを考えてもらう」を押すと、考えてもらったレシピがここに全部残ります。";
+    const list = C.sortHistory(C.searchHistory(history, ui.hq), ui.hsort, records);
+    $("histList").innerHTML = list.map((h) => entryHtml({ key: "h" + h.id, recipe: h.recipe, model: h.model, date: h.date }, true)).join("") ||
+      (history.length ? '<li class="note">当てはまるレシピはありません</li>' : "");
+  }
+  $("histQ").addEventListener("input", () => { ui.hq = $("histQ").value; renderHistory(); });
+  $("histSort").addEventListener("change", () => { ui.hsort = $("histSort").value; renderHistory(); });
   /** レシピの上の所（キーの知らせ・頼むボタン・食材の数・★ の札）だけを描く。記録の欄に書きかけの字を消さない。 */
   function renderRecipeHead() {
     $("keyHint").hidden = !!settings.apiKey;
@@ -372,7 +412,8 @@
     $("quickIn").value = "";
     $("quickMsg").textContent = "🥕 食材に入れました（" + addedText(r) + "）";
     renderRecipeHead();
-    if (ui.cook === null) renderRecipeList();   // 「⚠️ 食材に無い」の印を今の食材に合わせる
+    // 「⚠️ 食材に無い」の印と、食材が変わったら一覧をしまうのを、今の食材に合わせる（記録の欄に書きかけなら描き直さない）
+    if (!ui.cook || ui.cook[0] !== "n") renderRecipeList();
     return r;
   }
   async function quickAddClick() {
@@ -420,9 +461,14 @@
     const stop = waiting($("recipeMsg"), "🍳 レシピを考えています…（30 秒ほどかかることがあります）");
     try {
       const got = C.parseRecipes(await callAi({ system: C.RECIPE_SYSTEM, maxTokens: C.MAX_TOKENS_RECIPES, messages: [{ role: "user", content: text }] }));
-      last = { at: Date.now(), model: settings.model, recipes: got.recipes, note: got.note };
+      const at = Date.now();
+      // 考えた日と、そのときの食材の名前を持たせる（どちらかが変わったら一覧からしまう。Issue #135）
+      last = { at, model: settings.model, recipes: got.recipes, note: got.note, date: C.localDate(at), sig: C.itemsSig(items) };
+      history = C.addHistory(history, C.makeHistory(got.recipes, at, settings.model));
       ui.cook = null;
+      ui.open = null;
       await put("kv", last, "last").catch(() => {});
+      await put("kv", history, "history").catch(() => {});
       stop();
       $("recipeMsg").textContent = "✅ レシピを " + got.recipes.length + " つ 考えました";
     } catch (e) {
@@ -438,27 +484,56 @@
     try { await navigator.clipboard.writeText(text); msg.textContent = "📋 コピーしました"; }
     catch (e) { msg.textContent = "コピーできませんでした（ブラウザが許していません）"; }
   }
-  $("recipeList").addEventListener("click", async (e) => {
-    if (!last) return;
-    const b = e.target.closest("button");
+  // レシピの一覧と過去のレシピの札: 押すと開く・とじる。開いた中で 作った・コピー・（過去のレシピは）消す
+  function renderCards() { if (ui.tab === "history") renderHistory(); else renderRecipeList(); }
+  async function onCards(e, msg) {
+    const b = e.target.closest("button, [data-open]");
     if (!b) return;
-    if (b.dataset.copy !== undefined) { const r = last.recipes[+b.dataset.copy]; if (r) await copyText(C.recipePlain(r), $("recipeMsg")); return; }
-    if (b.dataset.cook !== undefined) { ui.cook = +b.dataset.cook; renderRecipeList(); return; }
-    if (b.dataset.cancel !== undefined) { ui.cook = null; renderRecipeList(); return; }
+    if (b.dataset.open !== undefined) {
+      ui.open = ui.open === b.dataset.open ? null : b.dataset.open;
+      if (ui.cook !== ui.open) ui.cook = null;
+      renderCards();
+      return;
+    }
+    const key = b.dataset.copy || b.dataset.cook || b.dataset.cancel || b.dataset.save || b.dataset.hdel;
+    const en = entryOf(key);
+    if (!en) return;
+    if (b.dataset.copy !== undefined) { await copyText(C.recipePlain(en.recipe), msg); return; }
+    if (b.dataset.cook !== undefined) { ui.cook = key; renderCards(); return; }
+    if (b.dataset.cancel !== undefined) { ui.cook = null; renderCards(); return; }
+    if (b.dataset.hdel !== undefined) {
+      if (!confirm("「" + en.recipe.title + "」（" + en.date + "）を過去のレシピから消しますか？（作った記録は残ります）")) return;
+      history = history.filter((h) => "h" + h.id !== key);
+      if (ui.open === key) ui.open = null;
+      await put("kv", history, "history").catch(() => {});
+      msg.textContent = "🗑️ 消しました";
+      renderCards();
+      return;
+    }
     if (b.dataset.save === undefined) return;
-    const r = last.recipes[+b.dataset.save], card = b.closest("li");
-    if (!r || !card) return;
+    const card = b.closest("li");
+    if (!card) return;
     const f = (k) => card.querySelector('[data-f="' + k + '"]');
-    const rec = C.makeRecord({ date: f("date").value, title: r.title, rating: f("rating").value, memo: f("memo").value, recipe: r, at: Date.now(), model: last.model, from: "ai" });
+    const r = en.recipe;
+    const rec = C.makeRecord({ date: f("date").value, title: r.title, rating: f("rating").value, memo: f("memo").value, recipe: r, at: Date.now(), model: en.model, from: "ai" });
     if (!rec) { f("err").textContent = "作った日を入れてください"; return; }
     const gone = [...card.querySelectorAll("[data-use]")].filter((c) => c.checked).map((c) => c.dataset.use);
     await keepRecord(rec);
     for (const id of gone) { ui.picked.delete(id); await del("items", id); }
     items = items.filter((x) => !gone.includes(x.id));
     ui.cook = null;
-    $("recipeMsg").textContent = "📖 記録しました" + (gone.length ? "（使い切った食材 " + gone.length + " 個を消しました）" : "");
-    renderRecipes();
-  });
+    msg.textContent = "📖 記録しました" + (gone.length ? "（使い切った食材 " + gone.length + " 個を消しました）" : "");
+    if (ui.tab === "recipes") renderRecipes(); else renderCards();
+  }
+  // 札の頭は role="button"。Enter・空白でも開く
+  function onCardKey(e) {
+    const h = e.target.closest && e.target.closest("[data-open]");
+    if (h && e.target === h && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); h.click(); }
+  }
+  $("recipeList").addEventListener("click", (e) => onCards(e, $("recipeMsg")));
+  $("histList").addEventListener("click", (e) => onCards(e, $("histMsg")));
+  $("recipeList").addEventListener("keydown", onCardKey);
+  $("histList").addEventListener("keydown", onCardKey);
 
   // ---- 記録 ----
   /** 記録を足す・直して、この端末に置く（上限で落ちた古い記録は消す）。 */
@@ -630,7 +705,7 @@
     renderSettings();
   });
   $("resetAll").addEventListener("click", async () => {
-    if (!confirm("API キー・食材・記録・前のレシピを、この端末から全部消します。よいですか？")) return;
+    if (!confirm("API キー・食材・記録・過去のレシピを、この端末から全部消します。よいですか？")) return;
     for (const s of STORES) mem[s].clear();
     try { (await db()).close(); } catch (e) { /* 開けていなければそのまま */ }
     await new Promise((resolve) => { const r = indexedDB.deleteDatabase(DB_NAME); r.onsuccess = r.onerror = r.onblocked = () => resolve(); });
@@ -715,6 +790,10 @@
     items = ((await all("items").catch(() => [])) || []).map(C.loadItem).filter(Boolean);
     records = ((await all("records").catch(() => [])) || []).map(C.loadRecord).filter(Boolean);
     last = C.loadLast(await get("kv", "last").catch(() => null));
+    // 過去のレシピ（Issue #135）。まだ一度も置いていなければ（前の版から上げたとき）、前に考えてもらったレシピを入れておく
+    const hv = await get("kv", "history").catch(() => null);
+    history = C.loadHistory(hv);
+    if (hv == null && last) { history = C.addHistory([], C.makeHistory(last.recipes, last.at, last.model)); await put("kv", history, "history").catch(() => {}); }
     // 開いたときは、いつも レシピ（食材が無くても、レシピの「食材を書く欄」から足せる。Issue #134）
     show("recipes");
   }

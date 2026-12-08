@@ -65,31 +65,49 @@
       <p class="note">食材は、この端末の中にだけ置きます。同じ名前の食材は 2 つにせず、量と期限を直します。「📷 写真から読む」は、選んだ写真を小さくして Anthropic の API へ送ります（送る前に確かめます。写真はこの端末に残しません）。写真の位置の情報は付きません。読み取りはまちがうことがあるので、足す前に確かめてください。</p>
     </section>
 
-    <!-- レシピ: いまの食材で作れる料理を、AI に 3 つ考えてもらう。開いたときの画面（Issue #134） -->
+    <!-- レシピ: 開いたときの画面（Issue #134）。見えるのは 食材を書く欄（チャットの形）と「🍳 レシピを考えてもらう」と レシピの一覧 だけ（Issue #135）。
+         人数・時間・買い足し・気分・先に使いたい食材は「条件」の中にたたむ -->
     <section id="recipeView" class="view" data-screen="goh.recipes">
-      <h1 class="appName"><img src="icon.svg" alt="" width="28" height="28"> ごはんすけ <small>いまある食材で、今日のごはん</small></h1>
+      <h1 class="appName"><img src="icon.svg" alt="" width="28" height="28"> ごはんすけ</h1>
       <p class="note" id="keyHint" hidden>🔑 先に ⚙️ 設定で Claude の API キーを入れてください（キーが無くても、食材を足すことと 📖 記録は使えます）。</p>
       <!-- 食材を書く欄: ここに書いた食材は、🥕 食材に入る（「＋ 足す」・Enter・「🍳 レシピを考えてもらう」のとき。AI には送らずに、この端末で読む） -->
-      <div class="row">
-        <input type="text" id="quickIn" maxlength="400" placeholder="いまある食材（例: たまご 6 個、牛乳、にんじん 2 本）" aria-label="いまある食材（「、」で区切ると何個でも。書いた食材は 🥕 食材に入ります）">
-        <button type="button" id="quickAdd">＋ 足す</button>
+      <div class="chatBox">
+        <div class="row">
+          <input type="text" id="quickIn" maxlength="400" placeholder="いまある食材は？（例: たまご 6 個、牛乳、にんじん）" aria-label="いまある食材（「、」で区切ると何個でも。書いた食材は 🥕 食材に入ります）">
+          <button type="button" id="quickAdd" aria-label="書いた食材を 🥕 食材に足す">＋ 足す</button>
+        </div>
+        <button type="button" id="recipeGo" class="primary wide">🍳 レシピを考えてもらう</button>
       </div>
-      <p class="note">ここに書いた食材は、🥕 食材にも入ります（「、」で区切る。そのまま「🍳 レシピを考えてもらう」を押しても入ります）。</p>
       <p id="quickMsg" class="note" role="status"></p>
-      <p id="pickHint" class="note"></p>
-      <div class="chips" id="pickChips" aria-label="先に使いたい食材"></div>
-      <div class="row">
-        <label class="grow">人数 <select id="servPick" aria-label="人数"></select></label>
-        <label class="grow">作る時間 <select id="timePick" aria-label="作る時間"></select></label>
-      </div>
-      <label>買い足し <select id="buyPick" aria-label="買い足し"></select></label>
-      <label>気分・ほしいもの（空でよい） <input type="text" id="wish" maxlength="200" placeholder="例: さっぱりしたもの／子どもが食べやすい／お弁当に入れたい" aria-label="気分・ほしいもの"></label>
-      <button type="button" id="recipeGo" class="primary wide">🍳 レシピを考えてもらう</button>
       <p id="recipeMsg" class="note" role="status"></p>
       <p id="recipeErr" class="error" role="alert"></p>
+      <!-- レシピの一覧: 題とひとことだけ。押すと、そのレシピの詳しい中身を開く（Issue #135） -->
       <ul id="recipeList" class="cardList"></ul>
       <p id="recipeNote" class="note"></p>
-      <p class="note">「🍳 レシピを考えてもらう」を押したときだけ、AI に送ります。送るのは、いまの食材（名前・量・分類・期限）、人数・時間・買い足し・気分、⚙️ 設定の「食べられない物」、最近作った料理と気に入った料理の名前です。メモ・写真は送りません。</p>
+      <!-- 条件（たたんである） -->
+      <details id="recipeOpts" class="opts" data-screen="goh.recipeOpts">
+        <summary>🎛️ 条件（人数・時間・買い足し・気分・先に使いたい食材）</summary>
+        <p id="pickHint" class="note"></p>
+        <div class="chips" id="pickChips" aria-label="先に使いたい食材"></div>
+        <div class="row">
+          <label class="grow">人数 <select id="servPick" aria-label="人数"></select></label>
+          <label class="grow">作る時間 <select id="timePick" aria-label="作る時間"></select></label>
+        </div>
+        <label>買い足し <select id="buyPick" aria-label="買い足し"></select></label>
+        <label>気分・ほしいもの（空でよい） <input type="text" id="wish" maxlength="200" placeholder="例: さっぱりしたもの／子どもが食べやすい／お弁当に入れたい" aria-label="気分・ほしいもの"></label>
+        <p class="note">上の欄に書いた食材は、🥕 食材にも入ります（「、」で区切る）。「🍳 レシピを考えてもらう」を押したときだけ、AI に送ります。送るのは、いまの食材（名前・量・分類・期限）、人数・時間・買い足し・気分、⚙️ 設定の「食べられない物」、最近作った料理と気に入った料理の名前です。メモ・写真は送りません。</p>
+      </details>
+    </section>
+
+    <!-- 過去のレシピ: これまでに考えてもらったレシピを全部。探す・並べ替える（Issue #135） -->
+    <section id="historyView" class="view" data-screen="goh.history" hidden>
+      <div class="row">
+        <input type="search" id="histQ" placeholder="🔎 料理・食材・日付" aria-label="キーワードでしぼる">
+        <select id="histSort" class="sortPick" aria-label="並べ方"></select>
+      </div>
+      <p id="histSum" class="note"></p>
+      <ul id="histList" class="cardList"></ul>
+      <p id="histMsg" class="note" role="status"></p>
     </section>
 
     <!-- 記録: 作った料理 -->
@@ -150,13 +168,14 @@
         <button type="button" id="checkVer">🔄 最新か確かめる</button>
       </div>
       <p id="verMsg" class="note"></p>
-      <p class="note">AI に送るのは、「🍳 レシピを考えてもらう」を押したとき（いまの食材・人数・時間・買い足し・気分・食べられない物・最近作った料理と気に入った料理の名前）と、「📷 写真から読む」で確かめたとき（選んだ写真 1 枚）だけです。食材・記録・前のレシピは、この端末の中にだけ置きます（書き出したファイルは、どこへも送りません）。この app は、開いたとき・開いていない間は何も送りません。</p>
+      <p class="note">AI に送るのは、「🍳 レシピを考えてもらう」を押したとき（いまの食材・人数・時間・買い足し・気分・食べられない物・最近作った料理と気に入った料理の名前）と、「📷 写真から読む」で確かめたとき（選んだ写真 1 枚）だけです。食材・記録・過去のレシピは、この端末の中にだけ置きます（書き出したファイルは、どこへも送りません）。この app は、開いたとき・開いていない間は何も送りません。</p>
       <button type="button" id="resetAll" class="danger resetRow">全部消して初期化する</button>
     </section>
   </main>
 
   <nav class="tabs" data-screen="goh.tabs">
     <button type="button" data-tab="recipes" class="on" aria-label="レシピ"><span class="tabIcon" aria-hidden="true">🍳</span><span class="tabName">レシピ</span></button>
+    <button type="button" data-tab="history" aria-label="過去のレシピ"><span class="tabIcon" aria-hidden="true">🗂️</span><span class="tabName">過去のレシピ</span></button>
     <button type="button" data-tab="items" aria-label="食材"><span class="tabIcon" aria-hidden="true">🥕</span><span class="tabName">食材</span></button>
     <button type="button" data-tab="log" aria-label="記録"><span class="tabIcon" aria-hidden="true">📖</span><span class="tabName">記録</span></button>
     <button type="button" data-tab="settings" aria-label="設定"><span class="tabIcon" aria-hidden="true">⚙️</span><span class="tabName">設定</span></button>

@@ -94,6 +94,23 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .tips { margin: 10px 0 4px; font-size: 14px; line-height: 1.6; padding: 8px 10px; border-radius: 10px; background: var(--line-soft); overflow-wrap: anywhere; }
 .cardBtns { gap: 6px; margin-top: 10px; }
 .cardBtns button { min-height: 44px; padding: 6px 10px; font-size: 14px; }
+/* レシピの画面（Issue #135）: 食材を書く欄と頼むボタンを 1 つの箱（チャットの入力の形）に。条件はたたむ */
+.chatBox { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 10px; margin: 6px 0 4px; box-shadow: var(--shadow); }
+.chatBox .wide { margin: 10px 0 0; }
+.opts { margin: 14px 0 0; border: 1px solid var(--line); border-radius: 12px; padding: 0 12px; background: var(--panel); }
+.opts > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--main-ink); font-size: 14px; }
+.opts[open] { padding-bottom: 10px; }
+/* レシピの一覧の札: 題とひとことだけ。押すと開く */
+.rCard { padding: 0; }
+.rHead { padding: 10px 12px; cursor: pointer; border-radius: 12px; -webkit-tap-highlight-color: transparent; }
+.rHead:focus-visible { outline: 2px solid var(--main-ink); outline-offset: -2px; }
+.rHead .sum { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.rHead .meta { margin: 2px 0 0; }
+.rHead .more { display: block; margin-top: 4px; font-size: 13px; color: var(--main-ink); }
+.rCard.open .rHead .sum { -webkit-line-clamp: unset; display: block; }
+.rBody { padding: 0 12px 12px; border-top: 1px solid var(--line-soft); }
+.sortPick { flex: 0 1 11em !important; }
+@media (hover: hover) and (pointer: fine) { .rHead:hover { background: var(--line-soft); } }
 .cookForm { margin-top: 10px; padding: 2px 10px 10px; border-radius: 10px; background: var(--pick); }
 .recipeMore summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--main-ink); font-size: 14px; }
 
@@ -134,9 +151,9 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 }
 @media (min-width: 900px) {
   .view { padding: 16px 32px 32px; }
-  #recipeView, #logView { max-width: 1200px; }
-  #recipeView > .row, #recipeView > label, #recipeView > .wide, #logView > .row, .formBox { max-width: 640px; }
-  #recipeList { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
+  #recipeView, #logView, #historyView { max-width: 1200px; }
+  .chatBox, .opts, #logView > .row, #historyView > .row, .formBox { max-width: 640px; }
+  #recipeList, #histList { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
   #logList { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
   .card { margin-bottom: 0; }
 }
