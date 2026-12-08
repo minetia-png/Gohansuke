@@ -1,0 +1,16 @@
+{
+  "name": "ごはんすけ（いまある食材で、今日のごはん）",
+  "short_name": "ごはんすけ",
+  "description": "いま家にある食材から、作れる料理のレシピを Claude に考えてもらい、作った料理を記録する app。食材と記録はこの端末にだけ置く",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#fff8f3",
+  "theme_color": "#c92a2a",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

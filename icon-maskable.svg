@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- 切り抜き用（Android の maskable）。四角い地いっぱいに塗り、絵は真ん中の安全な円（直径 80%）の中に縮めて置く。絵は icon.svg と同じ -->
+  <rect width="1024" height="1024" fill="#c92a2a"/>
+  <g transform="translate(512 512) scale(0.74) translate(-512 -512)">
+    <g fill="none" stroke="#ffe3e3" stroke-width="26" stroke-linecap="round">
+      <path d="M392 250 C366 216 418 190 392 156"/>
+      <path d="M632 250 C606 216 658 190 632 156"/>
+    </g>
+    <circle cx="512" cy="300" r="38" fill="#ffffff"/>
+    <path d="M262 478 C262 380 372 326 512 326 C652 326 762 380 762 478 Z" fill="#ffffff"/>
+    <rect x="160" y="528" width="110" height="50" rx="25" fill="#ffffff"/>
+    <rect x="754" y="528" width="110" height="50" rx="25" fill="#ffffff"/>
+    <path d="M242 508 H782 V664 A124 124 0 0 1 658 788 H366 A124 124 0 0 1 242 664 Z" fill="#ffffff"/>
+    <path d="M512 752 L452 622 Q512 592 572 622 Z" fill="#f76707"/>
+    <path d="M512 618 C468 600 458 566 468 540 C500 550 518 580 512 618 Z" fill="#2f9e44"/>
+    <path d="M512 618 C556 600 566 566 556 540 C524 550 506 580 512 618 Z" fill="#2f9e44"/>
+  </g>
+</svg>

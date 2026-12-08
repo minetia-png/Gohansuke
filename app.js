@@ -1,0 +1,691 @@
+// ごはんすけ（Issue #129）の画面。決まりは core.js（window.CL_GOH）。
+// 設定（API キーを含む）・食材・記録・前に考えてもらったレシピは、この端末のブラウザの IndexedDB（crypto_lab_gohan）にだけ置く。
+// AI へはこのブラウザから Anthropic の API へ直接送る。送るのは「🍳 レシピを考えてもらう」を押したときと、「📷 写真から読む」で写真を選んで確かめたときだけ。
+// 写真は送る前に小さくし、この端末には残さない。開いたとき・開いていない間は何も送らない。
+// IndexedDB・最新か確かめる・iPhone のアイコン・ファイルにする は、しらせ番を元にした。写真を小さくする は、モジカメを元にした（2026-12-08）。
+"use strict";
+(function () {
+  const C = window.CL_GOH;
+  const $ = (id) => document.getElementById(id);
+  const esc = C.esc;
+
+  // ---- IndexedDB（kv・items・records）。開けないときは開いている間だけ覚える ----
+  const DB_NAME = "crypto_lab_gohan";
+  const STORES = ["kv", "items", "records"];
+  const mem = Object.fromEntries(STORES.map((s) => [s, new Map()]));
+  let dbp = null, memOnly = false;
+  function db() {
+    if (!dbp) {
+      dbp = new Promise((resolve, reject) => {
+        if (!window.indexedDB) { reject(new Error("IndexedDB がありません")); return; }
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const d = req.result;
+          if (!d.objectStoreNames.contains("kv")) d.createObjectStore("kv");
+          for (const s of STORES.slice(1)) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, { keyPath: "id" });
+        };
+        req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };
+        req.onerror = () => reject(req.error);
+        req.onblocked = () => reject(new Error("IndexedDB が開けません（ほかのタブが使っています）"));
+        // iPhone の Safari で open の返事が来ないことがある。4 秒で見切る
+        setTimeout(() => reject(new Error("IndexedDB の返事がありません")), 4000);
+      }).catch((e) => { memOnly = true; throw e; });
+    }
+    return dbp;
+  }
+  async function tx(store, mode, fn) {
+    let d;
+    try { d = await db(); } catch (e) { return undefined; }
+    return new Promise((resolve, reject) => {
+      const t = d.transaction(store, mode);
+      const r = fn(t.objectStore(store));
+      t.oncomplete = () => resolve(r && "result" in r ? r.result : undefined);
+      // 1 つの書き込みが失敗したときは t.error がまだ null のことがある。null で断ると、知らせが「null」になる
+      t.onerror = (ev) => reject(t.error || (ev && ev.target && ev.target.error) || new Error("この端末に書き込めませんでした（IndexedDB）"));
+      t.onabort = () => reject(t.error || new Error("この端末への書き込みが取り消されました（IndexedDB）"));
+    });
+  }
+  const keyOf = (store, v, k) => (store === "kv" ? k : v.id);
+  async function put(store, v, k) {
+    mem[store].set(keyOf(store, v, k), v);
+    await tx(store, "readwrite", (s) => (store === "kv" ? s.put(v, k) : s.put(v)));
+  }
+  async function get(store, k) {
+    const v = await tx(store, "readonly", (s) => s.get(k));
+    return memOnly ? mem[store].get(k) : v;
+  }
+  async function del(store, k) {
+    mem[store].delete(k);
+    await tx(store, "readwrite", (s) => s.delete(k));
+  }
+  async function all(store) {
+    const v = await tx(store, "readonly", (s) => s.getAll());
+    return memOnly ? [...mem[store].values()] : v || [];
+  }
+  async function clearStore(store) {
+    mem[store].clear();
+    await tx(store, "readwrite", (s) => s.clear());
+  }
+
+  // ---- 状態 ----
+  // avoid: 食べられない物・苦手な物。basics: 基本の調味料はあるものとするか。servings・minutes・buy: レシピを頼むときの選び
+  let settings = { apiKey: "", model: C.DEFAULT_MODEL, avoid: "", basics: true, servings: C.DEFAULT_SERVINGS, minutes: 0, buy: "none" };
+  let spend = { usd: 0, calls: 0 };
+  let items = [];
+  let records = [];
+  let last = null;          // 前に考えてもらったレシピ { at, model, recipes, note }
+  let busy = false;         // AI に送っている間
+  const today = () => C.localDate(Date.now());
+  // picked: 先に使いたい食材の id。pending: 写真から読んだ、確かめ待ちの食材。cook: 記録の欄を開いているレシピの番号
+  const ui = { tab: "items", picked: new Set(), pending: null, editItem: null, cook: null, editRec: null, recForm: false, q: "" };
+
+  // ---- 写真を小さくする（送る前に。EXIF の向きはブラウザが直して描き、位置などの EXIF は付かない）----
+  async function loadBitmap(blob) {
+    if (window.createImageBitmap) {
+      try { return await createImageBitmap(blob, { imageOrientation: "from-image" }); } catch (e) { /* 下の形で */ }
+    }
+    return new Promise((resolve, reject) => {
+      const u = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => { resolve(img); setTimeout(() => URL.revokeObjectURL(u), 1000); };
+      img.onerror = () => { URL.revokeObjectURL(u); reject(new Error("写真が読めませんでした（HEIC などはブラウザによって読めません）")); };
+      img.src = u;
+    });
+  }
+  async function resize(blob, max, quality) {
+    const img = await loadBitmap(blob);
+    const w0 = img.width, h0 = img.height;
+    const k = Math.min(1, max / Math.max(w0, h0));
+    const w = Math.max(1, Math.round(w0 * k)), h = Math.max(1, Math.round(h0 * k));
+    const cv = document.createElement("canvas");
+    cv.width = w; cv.height = h;
+    const g = cv.getContext("2d");
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, w, h);
+    g.drawImage(img, 0, 0, w, h);
+    if (img.close) img.close();
+    return new Promise((resolve, reject) => cv.toBlob((b) => (b ? resolve(b) : reject(new Error("写真を小さくできませんでした"))), "image/jpeg", quality));
+  }
+  function blobToBase64(b) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(b);
+    });
+  }
+
+  // ---- AI に送る。返すのは返事の文 ----
+  async function callAi(o) {
+    const r = C.buildRequest(settings, o);
+    let res;
+    try {
+      res = await fetch(r.url, { method: "POST", headers: r.headers, body: JSON.stringify(r.body), credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
+    } catch (e) {
+      throw new Error("AI に届きませんでした。ネットにつながっていないか、このページを配ったサイトの決まり（CSP）が Anthropic への通信を許していません: " + e.message);
+    }
+    const v = await res.json().catch(() => ({}));
+    if (res.ok && v.usage) {
+      spend = { usd: spend.usd + C.costOf(r.body.model, v.usage), calls: spend.calls + 1 };
+      await put("kv", spend, "spend").catch(() => {});   // 使った額を残せなくても、届いた返事は捨てない
+    }
+    if (!res.ok) throw new Error("AI の返事がエラーでした（" + res.status + "）: " + ((v.error && v.error.message) || "（説明なし）"));
+    const rep = C.readReply(v);
+    if (rep.cut) throw new Error("AI の返事が長すぎて途中で切れました。もう一度試してください");
+    if (!rep.text.trim()) throw new Error("AI の返事に文がありませんでした");
+    return rep.text;
+  }
+  /** 待っている間、秒を出す。返すのは止める関数。 */
+  function waiting(el, label) {
+    const t0 = Date.now();
+    const show = () => { el.textContent = label + " " + Math.round((Date.now() - t0) / 1000) + " 秒"; };
+    show();
+    const tick = setInterval(show, 500);
+    return () => clearInterval(tick);
+  }
+
+  // ---- タブ ----
+  function show(tab) {
+    ui.tab = tab;
+    for (const b of document.querySelectorAll(".tabs button")) b.classList.toggle("on", b.dataset.tab === tab);
+    $("itemsView").hidden = tab !== "items";
+    $("recipeView").hidden = tab !== "recipes";
+    $("logView").hidden = tab !== "log";
+    $("settingsView").hidden = tab !== "settings";
+    render();
+    $("main").scrollTop = 0;
+  }
+  function render() {
+    if (ui.tab === "items") renderItems();
+    if (ui.tab === "recipes") renderRecipes();
+    if (ui.tab === "log") renderLog();
+    if (ui.tab === "settings") renderSettings();
+  }
+  for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => show(b.dataset.tab));
+
+  function expHtml(x) {
+    if (!x.expires) return "";
+    const left = C.daysLeft(x.expires, today());
+    return '<span class="exp ' + C.expState(left) + '" title="期限 ' + esc(x.expires) + '">' + esc(C.expText(left)) + "</span>";
+  }
+
+  // ---- 食材 ----
+  /** 足した・直した結果を、この端末に置く。 */
+  async function keepItems(r) {
+    items = r.items;
+    for (const id of r.added.concat(r.updated)) { const x = items.find((i) => i.id === id); if (x) await put("items", x); }
+  }
+  function addedText(r) {
+    return [r.added.length ? "足した " + r.added.length + " 個" : "", r.updated.length ? "同じ名前を直した " + r.updated.length + " 個" : "",
+      r.skipped ? "上限（" + C.MAX_ITEMS + " 個）で足せなかった " + r.skipped + " 個" : ""].filter(Boolean).join("・") || "足すものがありませんでした";
+  }
+  function renderItems() {
+    const near = C.nearCount(items, today());
+    $("itemsSum").textContent = items.length
+      ? "いまの食材 " + items.length + " 個" + (near ? "（期限が近い・過ぎた " + near + " 個）" : "") + "。使い切ったら 🗑️ で消してください。"
+      : "まだ食材がありません。上の欄に書くか、📷 写真から読んで足してください。";
+    const sorted = C.sortItems(items);
+    $("itemList").innerHTML = C.CATS.map(([id, name, icon]) => {
+      const rows = sorted.filter((x) => x.cat === id);
+      if (!rows.length) return "";
+      return "<h2>" + esc(icon + " " + name) + "（" + rows.length + '）</h2><ul class="itemList">' + rows.map((x) =>
+        '<li class="item"><span class="iName">' + esc(x.name) + "</span>" + (x.amount ? '<span class="iAmt">' + esc(x.amount) + "</span>" : "") + expHtml(x) +
+        '<span class="spacer"></span><button type="button" data-act="edit" data-item="' + esc(x.id) + '" aria-label="' + esc(x.name) + ' を直す">✏️</button>' +
+        '<button type="button" class="danger" data-act="del" data-item="' + esc(x.id) + '" aria-label="' + esc(x.name) + ' を消す">🗑️</button></li>').join("") + "</ul>";
+    }).join("");
+    $("itemsClear").hidden = !items.length;
+    $("photoBtn").classList.toggle("off", busy);
+    $("photoIn").disabled = busy;
+    $("itemForm").hidden = !ui.editItem;
+    renderPending();
+  }
+  async function addFromLine() {
+    $("itemsErr").textContent = "";
+    const list = C.parseItemLine($("itemIn").value);
+    if (!list.length) { $("itemsErr").textContent = "食材の名前を書いてください（例: たまご 6 個、牛乳、にんじん 2 本）"; return; }
+    const r = C.addItems(items, list, Date.now());
+    await keepItems(r);
+    $("itemIn").value = "";
+    $("itemsMsg").textContent = "🥕 " + addedText(r);
+    renderItems();
+  }
+  $("itemAdd").addEventListener("click", addFromLine);
+  $("itemIn").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addFromLine(); } });
+  $("itemList").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-item]");
+    if (!b) return;
+    const x = items.find((i) => i.id === b.dataset.item);
+    if (!x) return;
+    if (b.dataset.act === "del") {
+      items = items.filter((i) => i.id !== x.id);
+      ui.picked.delete(x.id);
+      if (ui.editItem === x.id) ui.editItem = null;
+      await del("items", x.id);
+      $("itemsMsg").textContent = "🗑️ 「" + x.name + "」を消しました";
+      renderItems();
+    } else {
+      ui.editItem = x.id;
+      $("fCat").innerHTML = C.CATS.map((c) => '<option value="' + c[0] + '">' + esc(c[2] + " " + c[1]) + "</option>").join("");
+      $("fName").value = x.name;
+      $("fAmount").value = x.amount;
+      $("fCat").value = x.cat;
+      $("fExp").value = x.expires;
+      $("formErr").textContent = "";
+      $("itemForm").hidden = false;
+      $("itemForm").scrollIntoView({ block: "start" });
+      $("fName").focus();
+    }
+  });
+  $("fCancel").addEventListener("click", () => { ui.editItem = null; $("itemForm").hidden = true; });
+  $("fSave").addEventListener("click", async () => {
+    const old = items.find((i) => i.id === ui.editItem);
+    if (!old) { ui.editItem = null; renderItems(); return; }
+    const n = C.normItem({ name: $("fName").value, amount: $("fAmount").value, cat: $("fCat").value, expires: $("fExp").value });
+    if (!n) { $("formErr").textContent = "名前を書いてください"; return; }
+    const one = Object.assign({}, old, n, { updatedAt: Date.now() });
+    items = items.map((i) => (i.id === old.id ? one : i));
+    await put("items", one);
+    ui.editItem = null;
+    $("itemsMsg").textContent = "✏️ 直しました";
+    renderItems();
+  });
+  $("itemsClear").addEventListener("click", async () => {
+    if (!confirm("食材（" + items.length + " 個）を、この端末から全部消します。記録は残ります。よいですか？")) return;
+    items = [];
+    ui.picked.clear();
+    ui.editItem = null;
+    await clearStore("items");
+    $("itemsMsg").textContent = "🗑️ 食材を全部消しました";
+    renderItems();
+  });
+
+  // 写真から読む: 選ぶ → 確かめる → 小さくして送る → 読めた食材を確かめ待ちに出す（足すのは人が押してから）
+  function renderPending() {
+    const p = ui.pending;
+    $("pendBox").hidden = !p;
+    if (!p) return;
+    $("pendList").innerHTML = p.items.map((x, i) =>
+      '<li><label class="check"><input type="checkbox" data-pend="' + i + '" checked> <span>' + esc(C.catIcon(x.cat) + " " + x.name) +
+      (x.amount ? "（" + esc(x.amount) + "）" : "") + (x.expires ? "　期限 " + esc(x.expires) : "") + "</span></label></li>").join("");
+    $("pendNote").textContent = p.note ? "🤖 " + p.note : "";
+  }
+  $("photoIn").addEventListener("change", async () => {
+    const f = $("photoIn").files && $("photoIn").files[0];
+    $("photoIn").value = "";
+    if (!f || busy) return;
+    $("itemsErr").textContent = "";
+    if (!settings.apiKey) { $("itemsErr").textContent = "🔑 先に ⚙️ 設定で API キーを入れてください（キーが無くても、上の欄に書いて足せます）"; return; }
+    if (f.size > C.IMAGE_MAX) { $("itemsErr").textContent = "写真が大きすぎます（20 MB まで）"; return; }
+    if (!confirm("この写真を小さくして Anthropic の API へ送り、写っている食材を読み取ります（費用がかかります）。よいですか？")) return;
+    busy = true;
+    renderItems();
+    const stop = waiting($("itemsMsg"), "📷 写真を読んでいます…");
+    try {
+      const b64 = await blobToBase64(await resize(f, C.IMAGE_SIDE, 0.85));
+      const text = await callAi({ system: C.ITEMS_SYSTEM, maxTokens: C.MAX_TOKENS_ITEMS, messages: [{ role: "user", content: C.itemsContent(b64, today()) }] });
+      ui.pending = C.parseItems(text);
+      stop();
+      $("itemsMsg").textContent = "📷 " + ui.pending.items.length + " 個 読めました。下で確かめてから足してください";
+    } catch (e) {
+      stop();
+      $("itemsMsg").textContent = "";
+      $("itemsErr").textContent = "読み取れませんでした: " + ((e && e.message) || e);
+    } finally {
+      busy = false;
+      if (ui.tab === "items") { renderItems(); if (ui.pending) $("pendBox").scrollIntoView({ block: "start" }); }
+    }
+  });
+  $("pendOk").addEventListener("click", async () => {
+    if (!ui.pending) return;
+    const list = [...$("pendList").querySelectorAll("[data-pend]")].filter((c) => c.checked).map((c) => ui.pending.items[+c.dataset.pend]).filter(Boolean);
+    const r = C.addItems(items, list, Date.now());
+    await keepItems(r);
+    ui.pending = null;
+    $("itemsMsg").textContent = "🥕 " + addedText(r);
+    renderItems();
+  });
+  $("pendNo").addEventListener("click", () => { ui.pending = null; $("itemsMsg").textContent = "やめました（足していません）"; renderItems(); });
+
+  // ---- レシピ ----
+  function listHtml(rows, mark) {
+    return '<ul class="uses">' + rows.map((u) => "<li>" + esc(u.name) + (u.amount ? ' <span class="iAmt">' + esc(u.amount) + "</span>" : "") +
+      (mark && !C.matchItem(items, u.name) ? ' <span class="warn">⚠️ 食材に無い</span>' : "") + "</li>").join("") + "</ul>";
+  }
+  /** レシピの中身（題の下）。mark は、いまの食材に無い物に印を付けるか。 */
+  function recipeBody(r, mark) {
+    const meta = [r.minutes ? "⏱ 約 " + r.minutes + " 分" : "", r.servings ? "🍽 " + r.servings + " 人分" : ""].filter(Boolean).join("　");
+    return (meta ? '<p class="meta">' + esc(meta) + "</p>" : "") + (r.summary ? '<p class="sum">' + esc(r.summary) + "</p>" : "") +
+      (r.uses.length ? "<h4>使う食材</h4>" + listHtml(r.uses, mark) : "") +
+      (r.extra.length ? "<h4>買い足す物・調味料</h4>" + listHtml(r.extra, false) : "") +
+      '<h4>作り方</h4><ol class="steps">' + r.steps.map((s) => "<li>" + esc(s) + "</li>").join("") + "</ol>" +
+      (r.tips ? '<p class="tips">💡 ' + esc(r.tips) + "</p>" : "");
+  }
+  const ratingOptions = (on) => [[0, "付けない"], [5, "★★★★★ とてもよい"], [4, "★★★★☆ よい"], [3, "★★★☆☆ ふつう"], [2, "★★☆☆☆ いまひとつ"], [1, "★☆☆☆☆ もう作らない"]]
+    .map(([v, t]) => '<option value="' + v + '"' + (v === on ? " selected" : "") + ">" + esc(t) + "</option>").join("");
+  /** 記録の欄（レシピのカードの中）。使い切った食材にチェックを付けると、食材から消す（調味料ははじめは外しておく）。 */
+  function cookFormHtml(r, i) {
+    const used = C.matchUses(items, r);
+    return '<div class="cookForm"><h4>🍽️ 作った記録</h4>' +
+      '<label>作った日 <input type="date" data-f="date" value="' + esc(today()) + '" aria-label="作った日"></label>' +
+      '<label>評価 <select data-f="rating" aria-label="評価">' + ratingOptions(0) + "</select></label>" +
+      '<label>メモ（味・変えた所・次はこうする） <textarea data-f="memo" rows="3" maxlength="1000" aria-label="メモ"></textarea></label>' +
+      (used.length ? "<p class=\"note\">使い切った食材にチェックを付けると、🥕 食材から消します。</p><ul class=\"pendList\">" + used.map((x) =>
+        '<li><label class="check"><input type="checkbox" data-use="' + esc(x.id) + '"' + (x.cat === "season" ? "" : " checked") + "> <span>" + esc(C.catIcon(x.cat) + " " + x.name) +
+        (x.amount ? "（" + esc(x.amount) + "）" : "") + "</span></label></li>").join("") + "</ul>" : "") +
+      '<p class="error" data-f="err" role="alert"></p>' +
+      '<div class="row"><button type="button" class="primary" data-save="' + i + '">記録する</button><button type="button" data-cancel="' + i + '">やめる</button></div></div>';
+  }
+  function renderPicks() {
+    $("pickChips").innerHTML = C.sortItems(items).map((x) =>
+      '<button type="button" class="chip' + (ui.picked.has(x.id) ? " on" : "") + '" data-pick="' + esc(x.id) + '" aria-pressed="' + ui.picked.has(x.id) + '">' +
+      esc((ui.picked.has(x.id) ? "★ " : "") + x.name) + "</button>").join("");
+  }
+  function renderRecipeList() {
+    if (!last) { $("recipeList").innerHTML = ""; $("recipeNote").textContent = ""; return; }
+    $("recipeList").innerHTML = last.recipes.map((r, i) => {
+      const n = C.timesCooked(records, r.title);
+      return '<li class="card"><h3>' + esc(r.title) + "</h3>" + (n ? '<p class="note">📖 これまでに ' + n + " 回 作りました</p>" : "") + recipeBody(r, true) +
+        (ui.cook === i ? cookFormHtml(r, i)
+          : '<div class="row cardBtns"><button type="button" class="primary" data-cook="' + i + '">🍽️ 作った（記録する）</button><button type="button" data-copy="' + i + '">📋 コピー</button></div>') + "</li>";
+    }).join("");
+    $("recipeNote").textContent = (last.note ? "🤖 " + last.note + "　" : "") + C.localTime(last.at) + " に考えてもらいました" + (last.model ? "（🤖 " + last.model + "）" : "") +
+      "。AI のレシピは、量・火加減・時間がまちがっていることがあります。肉・魚・卵は中まで火を通し、アレルギーのある物は自分で確かめてください。";
+  }
+  function renderRecipes() {
+    $("keyHint").hidden = !!settings.apiKey;
+    $("recipeGo").disabled = busy || !items.length;
+    $("pickHint").textContent = items.length
+      ? "いまの食材 " + items.length + " 個から考えます。先に使いたい食材があれば、押して ★ を付けてください。"
+      : "食材がまだありません。先に 🥕 食材で足してください。";
+    renderPicks();
+    $("servPick").innerHTML = C.SERVINGS.map((n) => '<option value="' + n + '">' + n + " 人分</option>").join("");
+    $("servPick").value = String(C.validServings(settings.servings));
+    $("timePick").innerHTML = C.TIMES.map((t) => '<option value="' + t[0] + '">' + esc(t[1]) + "</option>").join("");
+    $("timePick").value = String(C.validMinutes(settings.minutes));
+    $("buyPick").innerHTML = C.BUYS.map((b) => '<option value="' + b[0] + '">' + esc(b[1]) + "</option>").join("");
+    $("buyPick").value = C.validBuy(settings.buy);
+    renderRecipeList();
+  }
+  $("pickChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pick]");
+    if (!b) return;
+    if (ui.picked.has(b.dataset.pick)) ui.picked.delete(b.dataset.pick); else ui.picked.add(b.dataset.pick);
+    renderPicks();   // 記録の欄に書きかけの字を消さないよう、札だけを描き直す
+  });
+  $("servPick").addEventListener("change", async () => { settings.servings = C.validServings($("servPick").value); await saveSettings().catch(() => {}); });
+  $("timePick").addEventListener("change", async () => { settings.minutes = C.validMinutes($("timePick").value); await saveSettings().catch(() => {}); });
+  $("buyPick").addEventListener("change", async () => { settings.buy = C.validBuy($("buyPick").value); await saveSettings().catch(() => {}); });
+  $("recipeGo").addEventListener("click", async () => {
+    if (busy) return;
+    $("recipeErr").textContent = "";
+    if (!settings.apiKey) { $("recipeErr").textContent = "🔑 先に ⚙️ 設定で API キーを入れてください"; return; }
+    let text;
+    try {
+      text = C.recipeText({ items, today: today(), servings: settings.servings, minutes: settings.minutes, buy: settings.buy, basics: settings.basics,
+        wish: $("wish").value, avoid: settings.avoid, picked: [...ui.picked], recent: C.recentTitles(records), liked: C.likedTitles(records) });
+    } catch (e) { $("recipeErr").textContent = (e && e.message) || String(e); return; }
+    busy = true;
+    $("recipeGo").disabled = true;
+    const stop = waiting($("recipeMsg"), "🍳 レシピを考えています…（30 秒ほどかかることがあります）");
+    try {
+      const got = C.parseRecipes(await callAi({ system: C.RECIPE_SYSTEM, maxTokens: C.MAX_TOKENS_RECIPES, messages: [{ role: "user", content: text }] }));
+      last = { at: Date.now(), model: settings.model, recipes: got.recipes, note: got.note };
+      ui.cook = null;
+      await put("kv", last, "last").catch(() => {});
+      stop();
+      $("recipeMsg").textContent = "✅ レシピを " + got.recipes.length + " つ 考えました";
+    } catch (e) {
+      stop();
+      $("recipeMsg").textContent = "";
+      $("recipeErr").textContent = "考えてもらえませんでした: " + ((e && e.message) || e);
+    } finally {
+      busy = false;
+      if (ui.tab === "recipes") renderRecipes(); else render();
+    }
+  });
+  async function copyText(text, msg) {
+    try { await navigator.clipboard.writeText(text); msg.textContent = "📋 コピーしました"; }
+    catch (e) { msg.textContent = "コピーできませんでした（ブラウザが許していません）"; }
+  }
+  $("recipeList").addEventListener("click", async (e) => {
+    if (!last) return;
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.copy !== undefined) { const r = last.recipes[+b.dataset.copy]; if (r) await copyText(C.recipePlain(r), $("recipeMsg")); return; }
+    if (b.dataset.cook !== undefined) { ui.cook = +b.dataset.cook; renderRecipeList(); return; }
+    if (b.dataset.cancel !== undefined) { ui.cook = null; renderRecipeList(); return; }
+    if (b.dataset.save === undefined) return;
+    const r = last.recipes[+b.dataset.save], card = b.closest("li");
+    if (!r || !card) return;
+    const f = (k) => card.querySelector('[data-f="' + k + '"]');
+    const rec = C.makeRecord({ date: f("date").value, title: r.title, rating: f("rating").value, memo: f("memo").value, recipe: r, at: Date.now(), model: last.model, from: "ai" });
+    if (!rec) { f("err").textContent = "作った日を入れてください"; return; }
+    const gone = [...card.querySelectorAll("[data-use]")].filter((c) => c.checked).map((c) => c.dataset.use);
+    await keepRecord(rec);
+    for (const id of gone) { ui.picked.delete(id); await del("items", id); }
+    items = items.filter((x) => !gone.includes(x.id));
+    ui.cook = null;
+    $("recipeMsg").textContent = "📖 記録しました" + (gone.length ? "（使い切った食材 " + gone.length + " 個を消しました）" : "");
+    renderRecipes();
+  });
+
+  // ---- 記録 ----
+  /** 記録を足す・直して、この端末に置く（上限で落ちた古い記録は消す）。 */
+  async function keepRecord(rec) {
+    const before = records;
+    const i = records.findIndex((r) => r.id === rec.id);
+    records = C.trimRecords(i >= 0 ? records.map((r) => (r.id === rec.id ? rec : r)) : records.concat([rec]));
+    await put("records", rec);
+    for (const r of before) if (!records.some((x) => x.id === r.id)) await del("records", r.id);
+  }
+  function recordHtml(r) {
+    const n = C.timesCooked(records, r.title);
+    return '<li class="card"><p class="meta"><span class="when">' + esc(C.dateLabel(r.date)) + "</span>" + (r.rating ? ' <span class="stars" aria-label="評価 ' + r.rating + '">' + C.stars(r.rating) + "</span>" : "") +
+      (n > 1 ? " <span>" + n + " 回 作った料理</span>" : "") + "</p><h3>" + esc(r.title) + "</h3>" +
+      (r.memo ? '<p class="sum">' + esc(r.memo) + "</p>" : "") +
+      (r.recipe ? '<details class="recipeMore"><summary>🍳 レシピを見る</summary>' + recipeBody(r.recipe, false) + "</details>" : "") +
+      '<div class="row cardBtns"><button type="button" data-act="again" data-rec="' + esc(r.id) + '">🔁 また作った</button>' +
+      (r.recipe ? '<button type="button" data-act="copy" data-rec="' + esc(r.id) + '">📋 コピー</button>' : "") +
+      '<button type="button" data-act="edit" data-rec="' + esc(r.id) + '">✏️ 直す</button>' +
+      '<button type="button" class="danger" data-act="del" data-rec="' + esc(r.id) + '" aria-label="この記録を消す">🗑️</button></div></li>';
+  }
+  function renderLog() {
+    const st = C.recordStats(records, today());
+    $("logSum").textContent = records.length ? "作った記録 " + st.total + " 個（今月 " + st.month + " 個）"
+      : "まだ記録がありません。🍳 レシピで「🍽️ 作った」を押すか、「＋ 手で足す」で足すと、ここに並びます。";
+    const list = C.sortRecords(C.searchRecords(records, ui.q));
+    $("logList").innerHTML = list.map(recordHtml).join("") || (records.length ? '<li class="note">当てはまる記録はありません</li>' : "");
+    $("logForm").hidden = !ui.recForm;
+  }
+  $("logQ").addEventListener("input", () => { ui.q = $("logQ").value; renderLog(); });
+  function fillRecForm(r) {
+    $("logFormHead").textContent = r ? "✏️ 記録を直す" : "＋ 記録を足す";
+    $("lTitle").value = r ? r.title : "";
+    $("lDate").value = r ? r.date : today();
+    $("lRating").innerHTML = ratingOptions(r ? r.rating : 0);
+    $("lMemo").value = r ? r.memo : "";
+    $("logFormErr").textContent = "";
+    $("logForm").hidden = false;
+  }
+  $("logAdd").addEventListener("click", () => { ui.editRec = null; ui.recForm = true; fillRecForm(null); $("lTitle").focus(); });
+  $("lCancel").addEventListener("click", () => { ui.editRec = null; ui.recForm = false; $("logForm").hidden = true; });
+  $("lSave").addEventListener("click", async () => {
+    const old = ui.editRec ? records.find((r) => r.id === ui.editRec) : null;
+    const v = { date: $("lDate").value, title: $("lTitle").value, rating: $("lRating").value, memo: $("lMemo").value, recipe: old ? old.recipe : null };
+    if (!C.oneLine(v.title, 60)) { $("logFormErr").textContent = "料理の名前を書いてください"; return; }
+    const n = C.normRecord(v);
+    if (!n) { $("logFormErr").textContent = "作った日を入れてください"; return; }
+    const now = Date.now();
+    const rec = old ? Object.assign({}, old, n, { updatedAt: now }) : C.makeRecord(Object.assign(v, { at: now, from: "hand" }));
+    await keepRecord(rec);
+    ui.editRec = null;
+    ui.recForm = false;
+    $("logMsg").textContent = old ? "✏️ 直しました" : "📖 記録しました";
+    renderLog();
+  });
+  $("logList").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-rec]");
+    if (!b) return;
+    const r = records.find((x) => x.id === b.dataset.rec);
+    if (!r) return;
+    if (b.dataset.act === "copy") { await copyText(C.recipePlain(r.recipe), $("logMsg")); return; }
+    if (b.dataset.act === "edit") {
+      ui.editRec = r.id;
+      ui.recForm = true;
+      fillRecForm(r);
+      $("logForm").scrollIntoView({ block: "start" });
+      $("lTitle").focus();
+      return;
+    }
+    if (b.dataset.act === "del") {
+      if (!confirm("「" + r.title + "」（" + r.date + "）の記録を消しますか？")) return;
+      records = records.filter((x) => x.id !== r.id);
+      await del("records", r.id);
+      if (ui.editRec === r.id) { ui.editRec = null; ui.recForm = false; }
+      $("logMsg").textContent = "🗑️ 消しました";
+    } else if (b.dataset.act === "again") {
+      const rec = C.makeRecord({ date: today(), title: r.title, recipe: r.recipe, at: Date.now(), model: r.model, from: r.from || "hand" });
+      if (rec) { await keepRecord(rec); $("logMsg").textContent = "🔁 今日の記録を足しました（評価とメモは ✏️ 直す で入れられます）"; }
+    }
+    renderLog();
+  });
+
+  // ファイルにする。共有できる端末（iPhone など）は共有の画面を出し、できなければダウンロード
+  async function saveFile(text, name, type, msg) {
+    try {
+      const file = new File([text], name, { type });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: name }); msg.textContent = "📤 共有の画面を出しました"; return; }
+        catch (e) { if (e && e.name === "AbortError") { msg.textContent = "やめました"; return; } }
+      }
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(file);
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+      msg.textContent = "📥 " + name + " を保存しました";
+    } catch (e) {
+      msg.textContent = "書き出せませんでした: " + ((e && e.message) || e);
+    }
+  }
+
+  // ---- 設定 ----
+  function renderSettings() {
+    $("apiKey").value = settings.apiKey ? "••••••••" + settings.apiKey.slice(-4) : "";
+    const known = C.MODELS.some((m) => m[0] === settings.model);
+    $("model").innerHTML = C.MODELS.map((m) => '<option value="' + m[0] + '">' + esc(m[1]) + "</option>").join("") + '<option value="__other">その他（名前を書く）</option>';
+    $("model").value = known ? settings.model : "__other";
+    $("modelOther").hidden = known;
+    if (!known) $("modelOther").value = settings.model;
+    $("avoid").value = settings.avoid;
+    $("basics").checked = settings.basics !== false;
+    $("basicsNote").textContent = "外すと、🥕 食材に書いてある調味料だけを使うレシピを頼みます。基本の調味料: " + C.BASICS;
+    $("spendNow").textContent = C.usd(spend.usd) + "（" + spend.calls + " 回。返事に付く使ったトークン数から、この端末で数えた概算。本当の請求は Anthropic の Console で）";
+    $("dataNow").textContent = "食材 " + items.length + " 個（" + C.MAX_ITEMS + " 個まで）・記録 " + records.length + " 個（" + C.MAX_RECORDS + " 個まで。超えると、作った日の古いものから落とします）";
+    $("outJson").disabled = !items.length && !records.length;
+    $("verNow").textContent = C.shortVersion(C.APP_VERSION);
+  }
+  async function saveSettings() { await put("kv", settings, "settings"); }
+  $("saveKey").addEventListener("click", async () => {
+    const v = $("apiKey").value.trim();
+    if (v.startsWith("••••")) return;
+    if (!C.validKey(v)) { alert("API キーの形が違います"); return; }
+    settings.apiKey = v;
+    await saveSettings();
+    renderSettings();
+  });
+  $("clearKey").addEventListener("click", async () => {
+    if (!confirm("API キーをこの端末から消しますか？")) return;
+    settings.apiKey = "";
+    await saveSettings();
+    renderSettings();
+  });
+  $("apiKey").addEventListener("focus", () => { if ($("apiKey").value.startsWith("••••")) $("apiKey").value = ""; });
+  $("model").addEventListener("change", async () => {
+    const v = $("model").value;
+    $("modelOther").hidden = v !== "__other";
+    if (v !== "__other") { settings.model = v; await saveSettings(); }
+    else $("modelOther").focus();
+  });
+  $("modelOther").addEventListener("change", async () => {
+    const v = $("modelOther").value.trim();
+    if (!C.validModel(v)) { alert("モデルの名前は、英数字と - . _ だけです"); return; }
+    settings.model = v;
+    await saveSettings();
+  });
+  $("avoid").addEventListener("change", async () => { settings.avoid = C.oneLine($("avoid").value, C.MAX_WISH); $("avoid").value = settings.avoid; await saveSettings(); });
+  $("basics").addEventListener("change", async () => { settings.basics = $("basics").checked; await saveSettings(); });
+  $("outJson").addEventListener("click", () => saveFile(C.dataJson(items, records), C.fileName("gohan_" + today(), "json"), "application/json", $("dataMsg")));
+  $("inFile").addEventListener("change", async () => {
+    const f = $("inFile").files && $("inFile").files[0];
+    $("inFile").value = "";
+    if (!f) return;
+    if (f.size > C.IMPORT_MAX) { $("dataMsg").textContent = "⚠️ ファイルが大きすぎます（5 MB まで）"; return; }
+    try {
+      const imp = C.parseImport(await f.text());
+      const mi = C.mergeById(items, imp.items), mr = C.mergeById(records, imp.records);
+      const beforeItems = items, beforeRecs = records;
+      items = mi.list.slice(0, C.MAX_ITEMS);
+      records = C.trimRecords(mr.list);
+      for (const id of mi.changed) { const x = items.find((i) => i.id === id); if (x) await put("items", x); }
+      for (const id of mr.changed) { const r = records.find((x) => x.id === id); if (r) await put("records", r); }
+      for (const x of beforeItems) if (!items.some((i) => i.id === x.id)) await del("items", x.id);
+      for (const r of beforeRecs) if (!records.some((x) => x.id === r.id)) await del("records", r.id);
+      $("dataMsg").textContent = "📥 読み込みました（食材: 足した " + mi.added + "・置き換えた " + mi.updated + "／記録: 足した " + mr.added + "・置き換えた " + mr.updated + "）";
+    } catch (e) {
+      $("dataMsg").textContent = "⚠️ 読み込めませんでした: " + ((e && e.message) || e);
+    }
+    renderSettings();
+  });
+  $("resetAll").addEventListener("click", async () => {
+    if (!confirm("API キー・食材・記録・前のレシピを、この端末から全部消します。よいですか？")) return;
+    for (const s of STORES) mem[s].clear();
+    try { (await db()).close(); } catch (e) { /* 開けていなければそのまま */ }
+    await new Promise((resolve) => { const r = indexedDB.deleteDatabase(DB_NAME); r.onsuccess = r.onerror = r.onblocked = () => resolve(); });
+    location.reload();
+  });
+
+  // ---- 最新か確かめる（しらせ番と同じ形）----
+  const PAGE_FILES = ["./", "index.html", "core.js", "app.js", "style.css", "manifest.webmanifest", "icon.svg", "icon-maskable.svg"];
+  $("checkVer").addEventListener("click", async () => {
+    const msg = $("verMsg");
+    if (location.protocol === "file:") { msg.textContent = "📁 ファイルから開いているので確かめられません"; return; }
+    $("checkVer").disabled = true;
+    msg.textContent = "🔄 確かめています…";
+    try {
+      const res = await fetch("sw.js?fresh=" + Date.now(), { cache: "no-store", credentials: "omit" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const latest = C.parseSwVersion(await res.text());
+      if (!latest) throw new Error("バージョンを読めませんでした");
+      if (latest === C.APP_VERSION) { msg.textContent = "✅ 最新です（" + C.shortVersion(latest) + "）"; return; }
+      msg.textContent = "🆕 " + C.shortVersion(latest) + " があります。更新しています…";
+      await Promise.all(PAGE_FILES.map((u) => fetch(u, { cache: "reload", credentials: "omit" }).catch(() => null)));
+      const reg = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration().catch(() => null) : null;
+      if (reg) await new Promise((resolve) => { navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }); setTimeout(resolve, 5000); reg.update().catch(resolve); });
+      location.reload();
+    } catch (e) {
+      msg.textContent = "⚠️ 確かめられませんでした（" + ((e && e.message) || e) + "）";
+    } finally {
+      $("checkVer").disabled = false;
+    }
+  });
+
+  // ---- iPhone のホーム画面のアイコン（icon.svg を 180px の PNG に描いて差し替える） ----
+  function touchIcon() {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const cv = document.createElement("canvas");
+        cv.width = cv.height = 180;
+        const g = cv.getContext("2d");
+        g.fillStyle = "#c92a2a";
+        g.fillRect(0, 0, 180, 180);
+        g.drawImage(img, -12, -12, 204, 204);   // 角の丸い地の外の余白を切って、四角いっぱいにする（角は iPhone が丸める）
+        $("touchIcon").href = cv.toDataURL("image/png");
+      } catch (e) { /* 描けなければ SVG のまま */ }
+    };
+    img.src = "icon.svg";
+  }
+
+  // ---- 新しい版を自分で見つける（しらせ番と同じ形）----
+  // 開いたとき・表に戻ったときに自分の sw.js を見に行き（同じ住所だけ）、新しい Service Worker に入れ替わったら「更新」のボタンを出す。
+  function showUpdateBar() {
+    if (document.getElementById("updateBar")) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.id = "updateBar";
+    b.className = "updateBar";
+    b.textContent = "🆕 新しい版があります。押すと更新します";
+    b.addEventListener("click", () => location.reload());
+    document.body.appendChild(b);
+  }
+  function watchUpdate() {
+    if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
+    const sw = navigator.serviceWorker;
+    let had = !!sw.controller;   // はじめて入れたときの入れ替わりでは知らせない
+    sw.addEventListener("controllerchange", () => { if (had) showUpdateBar(); had = true; });
+    sw.register("sw.js").then((reg) => {
+      const look = () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); };
+      document.addEventListener("visibilitychange", look);
+      window.addEventListener("pageshow", look);
+    }).catch(() => {});
+  }
+
+  // ---- はじめ（何も送らない）----
+  async function start() {
+    watchUpdate();
+    touchIcon();
+    const s = await get("kv", "settings").catch(() => null);
+    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: C.validModel(s.model) ? s.model : C.DEFAULT_MODEL,
+      avoid: C.oneLine(s.avoid, C.MAX_WISH), basics: s.basics !== false, servings: C.validServings(s.servings), minutes: C.validMinutes(s.minutes), buy: C.validBuy(s.buy) };
+    const sp = await get("kv", "spend").catch(() => null);
+    if (sp && typeof sp === "object") spend = { usd: +sp.usd || 0, calls: +sp.calls || 0 };
+    items = ((await all("items").catch(() => [])) || []).map(C.loadItem).filter(Boolean);
+    records = ((await all("records").catch(() => [])) || []).map(C.loadRecord).filter(Boolean);
+    last = C.loadLast(await get("kv", "last").catch(() => null));
+    // 食材がまだ無ければ 食材 を、あれば レシピ を開く
+    show(items.length ? "recipes" : "items");
+  }
+  start().catch((err) => { document.body.textContent = "起動できませんでした: " + err; });
+})();

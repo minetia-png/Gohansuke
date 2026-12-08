@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<!-- 通信先は Anthropic の API と、このページを配った同じ住所だけ（同じ住所は「最新か確かめる」で自分の sw.js を読むため）。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.anthropic.com; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#c92a2a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="ごはんすけ">
+<meta name="referrer" content="no-referrer">
+<title>ごはんすけ</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<!-- iPhone のホーム画面のアイコンは PNG しか使わないので、app.js が icon.svg から PNG を描いて、ここを差し替える -->
+<link rel="apple-touch-icon" id="touchIcon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="main">
+    <!-- 食材: いま家にある食材。手で書くか、写真から読んで足す -->
+    <section id="itemsView" class="view" data-screen="goh.items">
+      <h1 class="appName"><img src="icon.svg" alt="" width="28" height="28"> ごはんすけ <small>いまある食材で、今日のごはん</small></h1>
+      <div class="row">
+        <input type="text" id="itemIn" maxlength="400" placeholder="例: たまご 6 個、牛乳、にんじん 2 本" aria-label="足す食材（「、」で区切ると何個でも）">
+        <button type="button" id="itemAdd" class="primary">＋ 足す</button>
+      </div>
+      <div class="row photoRow">
+        <label class="fileBtn" id="photoBtn"><input type="file" id="photoIn" accept="image/*" hidden>📷 写真から読む</label>
+        <span class="note">冷蔵庫の中・買ってきた物・レシートの写真から、AI が食材を読みます。</span>
+      </div>
+      <p id="itemsMsg" class="note" role="status"></p>
+      <p id="itemsErr" class="error" role="alert"></p>
+      <!-- 写真から読んだ食材（確かめ待ち）。人が押すまで足さない -->
+      <section id="pendBox" class="formBox" data-screen="goh.pending" hidden>
+        <h2>📷 読み取った食材（確かめてから足す）</h2>
+        <ul id="pendList" class="pendList"></ul>
+        <p id="pendNote" class="note"></p>
+        <div class="row">
+          <button type="button" id="pendOk" class="primary">✅ 選んだものを足す</button>
+          <button type="button" id="pendNo">やめる</button>
+        </div>
+      </section>
+      <!-- 食材を直す欄 -->
+      <section id="itemForm" class="formBox" data-screen="goh.itemForm" hidden>
+        <h2>✏️ 食材を直す</h2>
+        <label>名前 <input type="text" id="fName" maxlength="40" aria-label="名前"></label>
+        <div class="row">
+          <label class="grow">量 <input type="text" id="fAmount" maxlength="30" placeholder="2 本、半分 など" aria-label="量"></label>
+          <label class="grow">分類 <select id="fCat" aria-label="分類"></select></label>
+        </div>
+        <label>期限（賞味期限・消費期限。無ければ空） <input type="date" id="fExp" aria-label="期限"></label>
+        <p id="formErr" class="error" role="alert"></p>
+        <div class="row">
+          <button type="button" id="fSave" class="primary">直す</button>
+          <button type="button" id="fCancel">やめる</button>
+        </div>
+      </section>
+      <p id="itemsSum" class="note"></p>
+      <div id="itemList"></div>
+      <div class="row">
+        <button type="button" id="itemsClear" class="danger" hidden>食材を全部消す</button>
+      </div>
+      <p class="note">食材は、この端末の中にだけ置きます。同じ名前の食材は 2 つにせず、量と期限を直します。「📷 写真から読む」は、選んだ写真を小さくして Anthropic の API へ送ります（送る前に確かめます。写真はこの端末に残しません）。写真の位置の情報は付きません。読み取りはまちがうことがあるので、足す前に確かめてください。</p>
+    </section>
+
+    <!-- レシピ: いまの食材で作れる料理を、AI に 3 つ考えてもらう -->
+    <section id="recipeView" class="view" data-screen="goh.recipes" hidden>
+      <p class="note" id="keyHint" hidden>🔑 先に ⚙️ 設定で Claude の API キーを入れてください（キーが無くても、🥕 食材と 📖 記録は使えます）。</p>
+      <p id="pickHint" class="note"></p>
+      <div class="chips" id="pickChips" aria-label="先に使いたい食材"></div>
+      <div class="row">
+        <label class="grow">人数 <select id="servPick" aria-label="人数"></select></label>
+        <label class="grow">作る時間 <select id="timePick" aria-label="作る時間"></select></label>
+      </div>
+      <label>買い足し <select id="buyPick" aria-label="買い足し"></select></label>
+      <label>気分・ほしいもの（空でよい） <input type="text" id="wish" maxlength="200" placeholder="例: さっぱりしたもの／子どもが食べやすい／お弁当に入れたい" aria-label="気分・ほしいもの"></label>
+      <button type="button" id="recipeGo" class="primary wide">🍳 レシピを考えてもらう</button>
+      <p id="recipeMsg" class="note" role="status"></p>
+      <p id="recipeErr" class="error" role="alert"></p>
+      <ul id="recipeList" class="cardList"></ul>
+      <p id="recipeNote" class="note"></p>
+      <p class="note">「🍳 レシピを考えてもらう」を押したときだけ、AI に送ります。送るのは、いまの食材（名前・量・分類・期限）、人数・時間・買い足し・気分、⚙️ 設定の「食べられない物」、最近作った料理と気に入った料理の名前です。メモ・写真は送りません。</p>
+    </section>
+
+    <!-- 記録: 作った料理 -->
+    <section id="logView" class="view" data-screen="goh.log" hidden>
+      <div class="row">
+        <input type="search" id="logQ" placeholder="🔎 料理・食材・メモ・日付" aria-label="キーワードでしぼる">
+        <button type="button" id="logAdd">＋ 手で足す</button>
+      </div>
+      <!-- 手で足す・直す欄（AI を使わない） -->
+      <section id="logForm" class="formBox" data-screen="goh.logForm" hidden>
+        <h2 id="logFormHead">＋ 記録を足す</h2>
+        <label>料理の名前 <input type="text" id="lTitle" maxlength="60" placeholder="例: 肉じゃが" aria-label="料理の名前"></label>
+        <div class="row">
+          <label class="grow">作った日 <input type="date" id="lDate" aria-label="作った日"></label>
+          <label class="grow">評価 <select id="lRating" aria-label="評価"></select></label>
+        </div>
+        <label>メモ（味・変えた所・次はこうする） <textarea id="lMemo" rows="3" maxlength="1000" aria-label="メモ"></textarea></label>
+        <p id="logFormErr" class="error" role="alert"></p>
+        <div class="row">
+          <button type="button" id="lSave" class="primary">残す</button>
+          <button type="button" id="lCancel">やめる</button>
+        </div>
+      </section>
+      <p id="logSum" class="note"></p>
+      <ul id="logList" class="cardList"></ul>
+      <p id="logMsg" class="note" role="status"></p>
+    </section>
+
+    <!-- 設定 -->
+    <section id="settingsView" class="view" data-screen="goh.settings" hidden>
+      <h2>🔑 API キー</h2>
+      <div class="row">
+        <input type="password" id="apiKey" autocomplete="off" placeholder="sk-ant-…" aria-label="Claude の API キー">
+        <button type="button" id="saveKey">保存</button>
+        <button type="button" id="clearKey" class="danger">消す</button>
+      </div>
+      <p class="note">キーはこの端末のブラウザの中にだけ置きます。送り先は Anthropic の API だけです。</p>
+      <h2>🤖 モデル</h2>
+      <select id="model" aria-label="モデル"></select>
+      <input type="text" id="modelOther" placeholder="モデルの名前（英数字と - . _）" aria-label="その他のモデルの名前" hidden>
+      <h2>🚫 食べられない物・苦手な物</h2>
+      <textarea id="avoid" rows="2" maxlength="200" placeholder="例: えび、かに、そば、パクチー" aria-label="食べられない物・苦手な物"></textarea>
+      <p class="note">ここに書いた物を使わないレシピを頼みます（レシピを頼むたびに AI に送ります）。AI はまちがうことがあるので、アレルギーのある物は、出てきたレシピを自分でも確かめてください。</p>
+      <h2>🧂 基本の調味料</h2>
+      <label class="check"><input type="checkbox" id="basics" checked> 基本の調味料は、家にあるものとして考えてもらう</label>
+      <p id="basicsNote" class="note"></p>
+      <h2>💰 使った額（概算）</h2>
+      <p id="spendNow" class="note"></p>
+      <h2>📦 この端末のデータ</h2>
+      <p id="dataNow" class="note"></p>
+      <div class="row">
+        <button type="button" id="outJson">💾 食材と記録を書き出す（JSON）</button>
+        <label class="fileBtn"><input type="file" id="inFile" accept=".json,application/json" hidden>📥 読み込む</label>
+      </div>
+      <p id="dataMsg" class="note" role="status"></p>
+      <div class="row verRow">
+        <span>🏷️ <b id="verNow"></b></span>
+        <button type="button" id="checkVer">🔄 最新か確かめる</button>
+      </div>
+      <p id="verMsg" class="note"></p>
+      <p class="note">AI に送るのは、「🍳 レシピを考えてもらう」を押したとき（いまの食材・人数・時間・買い足し・気分・食べられない物・最近作った料理と気に入った料理の名前）と、「📷 写真から読む」で確かめたとき（選んだ写真 1 枚）だけです。食材・記録・前のレシピは、この端末の中にだけ置きます（書き出したファイルは、どこへも送りません）。この app は、開いたとき・開いていない間は何も送りません。</p>
+      <button type="button" id="resetAll" class="danger resetRow">全部消して初期化する</button>
+    </section>
+  </main>
+
+  <nav class="tabs" data-screen="goh.tabs">
+    <button type="button" data-tab="items" class="on" aria-label="食材"><span class="tabIcon" aria-hidden="true">🥕</span><span class="tabName">食材</span></button>
+    <button type="button" data-tab="recipes" aria-label="レシピ"><span class="tabIcon" aria-hidden="true">🍳</span><span class="tabName">レシピ</span></button>
+    <button type="button" data-tab="log" aria-label="記録"><span class="tabIcon" aria-hidden="true">📖</span><span class="tabName">記録</span></button>
+    <button type="button" data-tab="settings" aria-label="設定"><span class="tabIcon" aria-hidden="true">⚙️</span><span class="tabName">設定</span></button>
+  </nav>
+
+  <script src="core.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
