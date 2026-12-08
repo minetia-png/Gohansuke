@@ -32,7 +32,7 @@
       </div>
       <p id="itemsMsg" class="note" role="status"></p>
       <!-- 写真から読んで足した直後だけ出る。押すと、その写真で足した・直した食材を前に戻す（Issue #135） -->
-      <button type="button" id="itemsUndo" class="undoBtn" hidden>↩️ いま写真で足した食材を取り消す</button>
+      <button type="button" id="itemsUndo" class="undoBtn" hidden>↩️ いま足した食材を取り消す</button>
       <p id="itemsErr" class="error" role="alert"></p>
       <!-- 食材を直す欄 -->
       <section id="itemForm" class="formBox" data-screen="goh.itemForm" hidden>
@@ -54,7 +54,7 @@
       <div class="row">
         <button type="button" id="itemsClear" class="danger" hidden>食材を全部消す</button>
       </div>
-      <p class="note">食材は、この端末の中にだけ置きます。同じ名前の食材は 2 つにせず、量と期限を直します。「📷 写真から読む」は、選んだ写真を小さくして Anthropic の API へ送ります（送る前に確かめます。写真はこの端末に残しません）。写真の位置の情報は付きません。読み取った食材はそのまま足します。まちがうことがあるので、すぐ下の「↩️ 取り消す」か ✏️・🗑️ で直してください。</p>
+      <p class="note">食材は、この端末の中にだけ置きます。同じ名前の食材は 2 つにせず、量と期限を直します。上の欄に書いた文は、API キーがあれば Anthropic の API へ送って食材を読み分けてもらい、そのまま足します（キーが無ければ、この端末で「、」で区切って読みます）。「📷 写真から読む」は、選んだ写真を小さくして Anthropic の API へ送ります（送る前に確かめます。写真はこの端末に残しません）。写真の位置の情報は付きません。読み取った食材はそのまま足します。まちがうことがあるので、すぐ下の「↩️ 取り消す」か ✏️・🗑️ で直してください。</p>
     </section>
 
     <!-- レシピ: 開いたときの画面（Issue #134）。見えるのは 食材を書く欄（チャットの形）と「🍳 レシピを考えてもらう」と レシピの一覧 だけ（Issue #135）。
@@ -62,7 +62,7 @@
     <section id="recipeView" class="view" data-screen="goh.recipes">
       <h1 class="appName"><img src="icon.svg" alt="" width="28" height="28"> ごはんすけ</h1>
       <p class="note" id="keyHint" hidden>🔑 先に ⚙️ 設定で Claude の API キーを入れてください（キーが無くても、食材を足すことと 📖 記録は使えます）。</p>
-      <!-- 食材を書く欄: ここに書いた食材は、🥕 食材に入る（Enter・「🍳 レシピを考えてもらう」のとき。AI には送らずに、この端末で読む） -->
+      <!-- 食材を書く欄: ここに書いた食材は、🥕 食材に入る（Enter・「🍳 レシピを考えてもらう」のとき。API キーがあれば AI が読み分ける〔Issue #135 の返事〕。無ければ、この端末で読む） -->
       <div class="chatBox">
         <div class="row">
           <input type="text" id="quickIn" maxlength="400" placeholder="いまある食材は？（例: たまご 6 個、牛乳、にんじん）" enterkeyhint="done" aria-label="いまある食材（「、」で区切ると何個でも。Enter か「🍳 レシピを考えてもらう」で 🥕 食材に入ります）">
@@ -72,7 +72,7 @@
         <button type="button" id="recipeGo" class="primary wide">🍳 レシピを考えてもらう</button>
       </div>
       <p id="quickMsg" class="note" role="status"></p>
-      <button type="button" id="qUndo" class="undoBtn" hidden>↩️ いま写真で足した食材を取り消す</button>
+      <button type="button" id="qUndo" class="undoBtn" hidden>↩️ いま足した食材を取り消す</button>
       <p id="recipeMsg" class="note" role="status"></p>
       <p id="recipeErr" class="error" role="alert"></p>
       <!-- レシピの一覧: 題とひとことだけ。押すと、そのレシピの詳しい中身を開く（Issue #135） -->
@@ -89,7 +89,7 @@
         </div>
         <label>買い足し <select id="buyPick" aria-label="買い足し"></select></label>
         <label>気分・ほしいもの（空でよい） <input type="text" id="wish" maxlength="200" placeholder="例: さっぱりしたもの／子どもが食べやすい／お弁当に入れたい" aria-label="気分・ほしいもの"></label>
-        <p class="note">上の欄に書いた食材は、🥕 食材にも入ります（「、」で区切る）。「🍳 レシピを考えてもらう」を押したときだけ、AI に送ります。送るのは、いまの食材（名前・量・分類・期限）、人数・時間・買い足し・気分、⚙️ 設定の「食べられない物」、最近作った料理と気に入った料理の名前です。メモ・写真は送りません。</p>
+        <p class="note">上の欄に書いた食材は、🥕 食材にも入ります。API キーがあれば、書いた文を AI に送って読み分けてもらいます（無ければ、この端末で「、」で区切って読みます）。レシピは「🍳 レシピを考えてもらう」を押したときだけ頼みます。レシピを頼むときに送るのは、いまの食材（名前・量・分類・期限）、人数・時間・買い足し・気分、⚙️ 設定の「食べられない物」、最近作った料理と気に入った料理の名前です。メモ・写真は送りません。</p>
       </details>
     </section>
 
@@ -162,7 +162,7 @@
         <button type="button" id="checkVer">🔄 最新か確かめる</button>
       </div>
       <p id="verMsg" class="note"></p>
-      <p class="note">AI に送るのは、「🍳 レシピを考えてもらう」を押したとき（いまの食材・人数・時間・買い足し・気分・食べられない物・最近作った料理と気に入った料理の名前）と、📷（🥕 食材の「📷 写真から読む」か、🍳 レシピの欄の横の 📷）で写真を選んで確かめたとき（選んだ写真 1 枚）だけです。食材・記録・過去のレシピは、この端末の中にだけ置きます（書き出したファイルは、どこへも送りません）。この app は、開いたとき・開いていない間は何も送りません。</p>
+      <p class="note">AI に送るのは、「🍳 レシピを考えてもらう」を押したとき（いまの食材・人数・時間・買い足し・気分・食べられない物・最近作った料理と気に入った料理の名前）と、📷（🥕 食材の「📷 写真から読む」か、🍳 レシピの欄の横の 📷）で写真を選んで確かめたとき（選んだ写真 1 枚）と、🍳 レシピ・🥕 食材の欄に食材を書いて Enter・足す・頼むを押したとき（書いた文。キーが入っているときだけ）だけです。食材・記録・過去のレシピは、この端末の中にだけ置きます（書き出したファイルは、どこへも送りません）。この app は、開いたとき・開いていない間は何も送りません。</p>
       <button type="button" id="resetAll" class="danger resetRow">全部消して初期化する</button>
     </section>
   </main>

@@ -1,6 +1,7 @@
 // ごはんすけ（Issue #129）の画面。決まりは core.js（window.CL_GOH）。
 // 設定（API キーを含む）・食材・記録・前に考えてもらったレシピは、この端末のブラウザの IndexedDB（crypto_lab_gohan）にだけ置く。
-// AI へはこのブラウザから Anthropic の API へ直接送る。送るのは「🍳 レシピを考えてもらう」を押したときと、「📷 写真から読む」で写真を選んで確かめたときだけ。
+// AI へはこのブラウザから Anthropic の API へ直接送る。送るのは「🍳 レシピを考えてもらう」を押したときと、📷 で写真を選んで確かめたときと、
+// 食材の欄に書いた文を足すとき（キーがあるときだけ。Issue #135 の返事）だけ。
 // 写真は送る前に小さくし、この端末には残さない。開いたとき・開いていない間は何も送らない。
 // IndexedDB・最新か確かめる・iPhone のアイコン・ファイルにする は、しらせ番を元にした。写真を小さくする は、モジカメを元にした（2026-12-08）。
 "use strict";
@@ -201,18 +202,27 @@
     $("itemsClear").hidden = !items.length;
     $("photoBtn").classList.toggle("off", busy);
     $("photoIn").disabled = busy;
+    $("itemAdd").disabled = busy;
     $("itemForm").hidden = !ui.editItem;
     renderUndo();
   }
+  // 手で書いた食材（Issue #135 の返事）: キーがあれば AI が読み分けて、そのまま足す（readTyped・addRead）
   async function addFromLine() {
+    if (busy) return;
     $("itemsErr").textContent = "";
-    const list = C.parseItemLine($("itemIn").value);
-    if (!list.length) { $("itemsErr").textContent = "食材の名前を書いてください（例: たまご 6 個、牛乳、にんじん 2 本）"; return; }
-    const r = C.addItems(items, list, Date.now());
-    await keepItems(r);
-    $("itemIn").value = "";
-    $("itemsMsg").textContent = "🥕 " + addedText(r);
-    renderItems();
+    const text = $("itemIn").value;
+    if (!text.trim()) { $("itemsErr").textContent = "食材の名前を書いてください（例: たまご 6 個、牛乳、にんじん 2 本）"; return; }
+    try {
+      const got = await readTyped(text, $("itemsMsg"));
+      if (!got.list.length) { $("itemsMsg").textContent = ""; $("itemsErr").textContent = (got.warn || "書いた文から食材を読み取れませんでした") + "。食材の名前を書いてください"; return; }
+      const a = await addRead(got.list, "items", false);
+      $("itemIn").value = "";
+      $("itemsMsg").textContent = (got.how === "ai" ? "🤖 " : "🥕 ") + addedText(a.r) + a.names + (got.note ? "　🤖 " + got.note : "") + (got.warn ? "　⚠️ " + got.warn : "");
+    } catch (e) {
+      $("itemsErr").textContent = "食材を残せませんでした: " + ((e && e.message) || e);
+    } finally {
+      afterItems();
+    }
   }
   $("itemAdd").addEventListener("click", addFromLine);
   $("itemIn").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addFromLine(); } });
@@ -279,6 +289,41 @@
     renderRecipeHead();
     if (!ui.cook || ui.cook[0] !== "n") renderRecipeList();
   }
+  /** 読んだ食材を足して、この端末に置く。star なら ★ を付ける。直後だけ取り消せるよう、前の食材を覚える。
+   *  返すのは { r: addItems の結果, names: 「: にんじん、牛乳」の形（無ければ ""） }。 */
+  async function addRead(list, where, star) {
+    const before = items;
+    const r = C.addItems(items, list, Date.now());
+    await keepItems(r);
+    const ids = r.added.concat(r.updated);
+    if (star) for (const id of ids) ui.picked.add(id);
+    ui.undo = ids.length ? { where, after: items, ids, before: before.filter((x) => ids.includes(x.id)) } : null;
+    const names = ids.map((id) => (items.find((x) => x.id === id) || {}).name).filter(Boolean);
+    return { r, names: names.length ? ": " + names.join("、") : "" };
+  }
+  /** 手で書いた文から食材を読む（Issue #135 の返事）。API キーがあれば AI に読み分けてもらう（名前・量・分類・期限）。
+   *  キーが無いとき・AI に届かなかったときは、この端末の決まり（parseItemLine）で読む。
+   *  返すのは { list, how: "ai" か "local", note, warn }。AI が「食材が無い」と返したら list は空。 */
+  async function readTyped(text, msg) {
+    const local = C.parseItemLine(text);
+    if (!settings.apiKey) return { list: local, how: "local" };
+    busy = true;
+    afterItems();
+    const stop = waiting(msg, "🤖 書いた食材を読み分けています…");
+    try {
+      let reply;
+      try {
+        reply = await callAi({ system: C.ITEMS_TEXT_SYSTEM, maxTokens: C.MAX_TOKENS_ITEMS, messages: [{ role: "user", content: C.itemsTextContent(text, today()) }] });
+      } catch (e) {
+        return { list: local, how: "local", warn: "AI に読んでもらえなかったので、この端末で読みました: " + ((e && e.message) || e) };
+      }
+      try { const got = C.parseItems(reply, "書いた文"); return { list: got.items, how: "ai", note: got.note }; }
+      catch (e) { return { list: [], how: "ai", warn: (e && e.message) || String(e) }; }
+    } finally {
+      stop();
+      busy = false;
+    }
+  }
   async function photoToItems(f, where) {
     const msg = where === "recipes" ? $("quickMsg") : $("itemsMsg"), err = where === "recipes" ? $("recipeErr") : $("itemsErr");
     if (!f || busy) return;
@@ -293,16 +338,10 @@
       const b64 = await blobToBase64(await resize(f, C.IMAGE_SIDE, 0.85));
       const text = await callAi({ system: C.ITEMS_SYSTEM, maxTokens: C.MAX_TOKENS_ITEMS, messages: [{ role: "user", content: C.itemsContent(b64, today()) }] });
       const got = C.parseItems(text);
-      const before = items;
-      const r = C.addItems(items, got.items, Date.now());
-      await keepItems(r);
-      const ids = r.added.concat(r.updated);
       // レシピの画面で読んだ食材には、食材を書く欄と同じく ★（先に使いたい）を付ける
-      if (where === "recipes") for (const id of ids) ui.picked.add(id);
-      ui.undo = ids.length ? { where, after: items, ids, before: before.filter((x) => ids.includes(x.id)) } : null;
+      const a = await addRead(got.items, where, where === "recipes");
       stop();
-      const names = ids.map((id) => (items.find((x) => x.id === id) || {}).name).filter(Boolean);
-      msg.textContent = "📷 写真から読んで足しました（" + addedText(r) + "）" + (names.length ? ": " + names.join("、") : "") + (got.note ? "　🤖 " + got.note : "");
+      msg.textContent = "📷 写真から読んで足しました（" + addedText(a.r) + "）" + a.names + (got.note ? "　🤖 " + got.note : "");
     } catch (e) {
       stop();
       msg.textContent = "";
@@ -322,7 +361,7 @@
       if (old) await put("items", old); else { ui.picked.delete(id); await del("items", id); }
     }
     items = items.filter((x) => !u.ids.includes(x.id)).concat(u.before);
-    msg.textContent = "↩️ 写真で足した食材を取り消しました";
+    msg.textContent = "↩️ いま足した食材を取り消しました";
     afterItems();
   }
   $("photoIn").addEventListener("change", () => { const f = $("photoIn").files && $("photoIn").files[0]; $("photoIn").value = ""; photoToItems(f, "items"); });
@@ -424,24 +463,32 @@
     renderUndo();
   }
   /** 食材を書く欄（レシピ）に書いた食材を、🥕 食材に入れる（Issue #134）。入れた食材には ★（先に使いたい）を付ける。
-   *  返すのは addItems の結果。書いていない・読めないときは null。AI には送らない（この端末で読む）。 */
+   *  API キーがあれば AI が読み分ける（Issue #135 の返事。readTyped）。キーが無いときは、この端末で読む。
+   *  返すのは addItems の結果。何も書いていなければ null、書いてあるのに食材を読み取れなければ false（欄の字は残す）。 */
   async function addQuick() {
-    const list = C.parseItemLine($("quickIn").value);
-    if (!list.length) return null;
-    const r = C.addItems(items, list, Date.now());
-    await keepItems(r);
-    for (const id of r.added.concat(r.updated)) ui.picked.add(id);
-    $("quickIn").value = "";
-    $("quickMsg").textContent = "🥕 食材に入れました（" + addedText(r) + "）";
-    renderRecipeHead();
-    // 「⚠️ 食材に無い」の印と、食材が変わったら一覧をしまうのを、今の食材に合わせる（記録の欄に書きかけなら描き直さない）
-    if (!ui.cook || ui.cook[0] !== "n") renderRecipeList();
-    return r;
+    const text = $("quickIn").value;
+    if (!text.trim()) return null;
+    try {
+      const got = await readTyped(text, $("quickMsg"));
+      if (!got.list.length) {
+        $("quickMsg").textContent = "";
+        $("recipeErr").textContent = (got.warn || "書いた文から食材を読み取れませんでした") + "。食材の名前を書いてください";
+        return false;
+      }
+      const a = await addRead(got.list, "recipes", true);
+      $("quickIn").value = "";
+      $("quickMsg").textContent = (got.how === "ai" ? "🤖 " : "🥕 ") + "食材に入れました（" + addedText(a.r) + "）" + a.names + (got.note ? "　🤖 " + got.note : "") + (got.warn ? "　⚠️ " + got.warn : "");
+      return a.r;
+    } finally {
+      // 「⚠️ 食材に無い」の印と、食材が変わったら一覧をしまうのを、今の食材に合わせる（記録の欄に書きかけなら描き直さない）
+      afterItems();
+    }
   }
   async function quickAddClick() {
+    if (busy) return;
     $("recipeErr").textContent = "";
     try {
-      if (!(await addQuick())) $("recipeErr").textContent = "食材の名前を書いてください（例: たまご 6 個、牛乳、にんじん 2 本）";
+      if ((await addQuick()) === null) $("recipeErr").textContent = "食材の名前を書いてください（例: たまご 6 個、牛乳、にんじん 2 本）";
     } catch (e) { $("recipeErr").textContent = "食材を残せませんでした: " + ((e && e.message) || e); }
   }
   // 「＋ 足す」のボタンは 📷 に替えた（Issue #135 の返事）。書いた食材は Enter と「🍳 レシピを考えてもらう」で入る
@@ -470,7 +517,8 @@
     if (busy) return;
     $("recipeErr").textContent = "";
     // 食材を書く欄に書いてあれば、先に 🥕 食材に入れる（キーが無くても入れる。Issue #134）
-    try { await addQuick(); } catch (e) { $("recipeErr").textContent = "食材を残せませんでした: " + ((e && e.message) || e); return; }
+    // キーがあれば AI が読み分けてから（Issue #135 の返事）。読み取れなかったら、レシピは頼まずに止める
+    try { if ((await addQuick()) === false) return; } catch (e) { $("recipeErr").textContent = "食材を残せませんでした: " + ((e && e.message) || e); return; }
     if (!items.length) { $("recipeErr").textContent = "食材がまだありません。上の欄に、いまある食材を書いてください"; return; }
     if (!settings.apiKey) { $("recipeErr").textContent = "🔑 先に ⚙️ 設定で API キーを入れてください（書いた食材は 🥕 食材に入っています）"; return; }
     let text;
