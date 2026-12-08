@@ -77,7 +77,7 @@
   let busy = false;         // AI に送っている間
   const today = () => C.localDate(Date.now());
   // picked: 先に使いたい食材の id。pending: 写真から読んだ、確かめ待ちの食材。cook: 記録の欄を開いているレシピの番号
-  const ui = { tab: "items", picked: new Set(), pending: null, editItem: null, cook: null, editRec: null, recForm: false, q: "" };
+  const ui = { tab: "recipes", picked: new Set(), pending: null, editItem: null, cook: null, editRec: null, recForm: false, q: "" };
 
   // ---- 写真を小さくする（送る前に。EXIF の向きはブラウザが直して描き、位置などの EXIF は付かない）----
   async function loadBitmap(blob) {
@@ -351,13 +351,41 @@
     $("recipeNote").textContent = (last.note ? "🤖 " + last.note + "　" : "") + C.localTime(last.at) + " に考えてもらいました" + (last.model ? "（🤖 " + last.model + "）" : "") +
       "。AI のレシピは、量・火加減・時間がまちがっていることがあります。肉・魚・卵は中まで火を通し、アレルギーのある物は自分で確かめてください。";
   }
-  function renderRecipes() {
+  /** レシピの上の所（キーの知らせ・頼むボタン・食材の数・★ の札）だけを描く。記録の欄に書きかけの字を消さない。 */
+  function renderRecipeHead() {
     $("keyHint").hidden = !!settings.apiKey;
-    $("recipeGo").disabled = busy || !items.length;
+    // 食材が無くても、食材を書く欄に何か書いてあれば押せる（押したときに食材に入れてから頼む）
+    $("recipeGo").disabled = busy || (!items.length && !$("quickIn").value.trim());
     $("pickHint").textContent = items.length
       ? "いまの食材 " + items.length + " 個から考えます。先に使いたい食材があれば、押して ★ を付けてください。"
-      : "食材がまだありません。先に 🥕 食材で足してください。";
+      : "食材がまだありません。上の欄に、いまある食材を書いてください（🥕 食材でも足せます。写真から読むのは 🥕 食材で）。";
     renderPicks();
+  }
+  /** 食材を書く欄（レシピ）に書いた食材を、🥕 食材に入れる（Issue #134）。入れた食材には ★（先に使いたい）を付ける。
+   *  返すのは addItems の結果。書いていない・読めないときは null。AI には送らない（この端末で読む）。 */
+  async function addQuick() {
+    const list = C.parseItemLine($("quickIn").value);
+    if (!list.length) return null;
+    const r = C.addItems(items, list, Date.now());
+    await keepItems(r);
+    for (const id of r.added.concat(r.updated)) ui.picked.add(id);
+    $("quickIn").value = "";
+    $("quickMsg").textContent = "🥕 食材に入れました（" + addedText(r) + "）";
+    renderRecipeHead();
+    if (ui.cook === null) renderRecipeList();   // 「⚠️ 食材に無い」の印を今の食材に合わせる
+    return r;
+  }
+  async function quickAddClick() {
+    $("recipeErr").textContent = "";
+    try {
+      if (!(await addQuick())) $("recipeErr").textContent = "食材の名前を書いてください（例: たまご 6 個、牛乳、にんじん 2 本）";
+    } catch (e) { $("recipeErr").textContent = "食材を残せませんでした: " + ((e && e.message) || e); }
+  }
+  $("quickAdd").addEventListener("click", quickAddClick);
+  $("quickIn").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); quickAddClick(); } });
+  $("quickIn").addEventListener("input", () => { $("recipeGo").disabled = busy || (!items.length && !$("quickIn").value.trim()); });
+  function renderRecipes() {
+    renderRecipeHead();
     $("servPick").innerHTML = C.SERVINGS.map((n) => '<option value="' + n + '">' + n + " 人分</option>").join("");
     $("servPick").value = String(C.validServings(settings.servings));
     $("timePick").innerHTML = C.TIMES.map((t) => '<option value="' + t[0] + '">' + esc(t[1]) + "</option>").join("");
@@ -378,7 +406,10 @@
   $("recipeGo").addEventListener("click", async () => {
     if (busy) return;
     $("recipeErr").textContent = "";
-    if (!settings.apiKey) { $("recipeErr").textContent = "🔑 先に ⚙️ 設定で API キーを入れてください"; return; }
+    // 食材を書く欄に書いてあれば、先に 🥕 食材に入れる（キーが無くても入れる。Issue #134）
+    try { await addQuick(); } catch (e) { $("recipeErr").textContent = "食材を残せませんでした: " + ((e && e.message) || e); return; }
+    if (!items.length) { $("recipeErr").textContent = "食材がまだありません。上の欄に、いまある食材を書いてください"; return; }
+    if (!settings.apiKey) { $("recipeErr").textContent = "🔑 先に ⚙️ 設定で API キーを入れてください（書いた食材は 🥕 食材に入っています）"; return; }
     let text;
     try {
       text = C.recipeText({ items, today: today(), servings: settings.servings, minutes: settings.minutes, buy: settings.buy, basics: settings.basics,
@@ -684,8 +715,8 @@
     items = ((await all("items").catch(() => [])) || []).map(C.loadItem).filter(Boolean);
     records = ((await all("records").catch(() => [])) || []).map(C.loadRecord).filter(Boolean);
     last = C.loadLast(await get("kv", "last").catch(() => null));
-    // 食材がまだ無ければ 食材 を、あれば レシピ を開く
-    show(items.length ? "recipes" : "items");
+    // 開いたときは、いつも レシピ（食材が無くても、レシピの「食材を書く欄」から足せる。Issue #134）
+    show("recipes");
   }
   start().catch((err) => { document.body.textContent = "起動できませんでした: " + err; });
 })();

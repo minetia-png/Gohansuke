@@ -21,8 +21,7 @@
 <body>
   <main id="main">
     <!-- 食材: いま家にある食材。手で書くか、写真から読んで足す -->
-    <section id="itemsView" class="view" data-screen="goh.items">
-      <h1 class="appName"><img src="icon.svg" alt="" width="28" height="28"> ごはんすけ <small>いまある食材で、今日のごはん</small></h1>
+    <section id="itemsView" class="view" data-screen="goh.items" hidden>
       <div class="row">
         <input type="text" id="itemIn" maxlength="400" placeholder="例: たまご 6 個、牛乳、にんじん 2 本" aria-label="足す食材（「、」で区切ると何個でも）">
         <button type="button" id="itemAdd" class="primary">＋ 足す</button>
@@ -66,9 +65,17 @@
       <p class="note">食材は、この端末の中にだけ置きます。同じ名前の食材は 2 つにせず、量と期限を直します。「📷 写真から読む」は、選んだ写真を小さくして Anthropic の API へ送ります（送る前に確かめます。写真はこの端末に残しません）。写真の位置の情報は付きません。読み取りはまちがうことがあるので、足す前に確かめてください。</p>
     </section>
 
-    <!-- レシピ: いまの食材で作れる料理を、AI に 3 つ考えてもらう -->
-    <section id="recipeView" class="view" data-screen="goh.recipes" hidden>
-      <p class="note" id="keyHint" hidden>🔑 先に ⚙️ 設定で Claude の API キーを入れてください（キーが無くても、🥕 食材と 📖 記録は使えます）。</p>
+    <!-- レシピ: いまの食材で作れる料理を、AI に 3 つ考えてもらう。開いたときの画面（Issue #134） -->
+    <section id="recipeView" class="view" data-screen="goh.recipes">
+      <h1 class="appName"><img src="icon.svg" alt="" width="28" height="28"> ごはんすけ <small>いまある食材で、今日のごはん</small></h1>
+      <p class="note" id="keyHint" hidden>🔑 先に ⚙️ 設定で Claude の API キーを入れてください（キーが無くても、食材を足すことと 📖 記録は使えます）。</p>
+      <!-- 食材を書く欄: ここに書いた食材は、🥕 食材に入る（「＋ 足す」・Enter・「🍳 レシピを考えてもらう」のとき。AI には送らずに、この端末で読む） -->
+      <div class="row">
+        <input type="text" id="quickIn" maxlength="400" placeholder="いまある食材（例: たまご 6 個、牛乳、にんじん 2 本）" aria-label="いまある食材（「、」で区切ると何個でも。書いた食材は 🥕 食材に入ります）">
+        <button type="button" id="quickAdd">＋ 足す</button>
+      </div>
+      <p class="note">ここに書いた食材は、🥕 食材にも入ります（「、」で区切る。そのまま「🍳 レシピを考えてもらう」を押しても入ります）。</p>
+      <p id="quickMsg" class="note" role="status"></p>
       <p id="pickHint" class="note"></p>
       <div class="chips" id="pickChips" aria-label="先に使いたい食材"></div>
       <div class="row">
@@ -149,8 +156,8 @@
   </main>
 
   <nav class="tabs" data-screen="goh.tabs">
-    <button type="button" data-tab="items" class="on" aria-label="食材"><span class="tabIcon" aria-hidden="true">🥕</span><span class="tabName">食材</span></button>
-    <button type="button" data-tab="recipes" aria-label="レシピ"><span class="tabIcon" aria-hidden="true">🍳</span><span class="tabName">レシピ</span></button>
+    <button type="button" data-tab="recipes" class="on" aria-label="レシピ"><span class="tabIcon" aria-hidden="true">🍳</span><span class="tabName">レシピ</span></button>
+    <button type="button" data-tab="items" aria-label="食材"><span class="tabIcon" aria-hidden="true">🥕</span><span class="tabName">食材</span></button>
     <button type="button" data-tab="log" aria-label="記録"><span class="tabIcon" aria-hidden="true">📖</span><span class="tabName">記録</span></button>
     <button type="button" data-tab="settings" aria-label="設定"><span class="tabIcon" aria-hidden="true">⚙️</span><span class="tabName">設定</span></button>
   </nav>
